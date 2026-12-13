@@ -19,7 +19,7 @@ import (
 	"github.com/sabz/ghostjail/internal/sandbox"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 const usage = `ghostjail %s - rootless identity spoofing and network jail
 
@@ -28,6 +28,7 @@ USAGE:
   ghostjail zones [FILTER]                             list timezones
   ghostjail status                                     show the current session
   ghostjail version
+  ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 
 IDENTITY:
   -t, --tz ZONE           timezone: alias (tokyo, ny), name (Europe/London) or search term
@@ -40,8 +41,10 @@ NETWORK:
                           (default socks5://127.0.0.1:2080). The jail has no other route: kill switch.
       --direct CIDR       dial CIDR directly from the host network (VPN/intranet); repeatable.
                           "private" = 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-      --dns URL           DNS-over-HTTPS endpoint with an IP host, repeatable, tried in order
+      --dns URL           DNS endpoint: https://IP/dns-query or udp://IP:53; repeatable
                           (default https://1.1.1.1/dns-query, https://8.8.8.8/dns-query); "off" disables
+                          UDP needs proxy UDP support or an explicit --direct route; reply timeout 2s
+                          Failover on timeout/server failure; last successful server is preferred
   -l, --log FILE          log every connection and DNS query (JSON lines)
 
 FILESYSTEM:
@@ -52,7 +55,10 @@ FILESYSTEM:
       --ro PATH           expose PATH read-only (even under a hidden $HOME/tmp); repeatable
       --rw PATH           expose PATH read-write; repeatable
       --clean-env         start with a minimal environment (PATH, HOME, USER, SHELL, TERM, LANG, LC_*)
-      --no-preload        do not inject libghostjail.so (it remaps "nobody" owners for tools like ssh)
+      --no-preload        disable the embedded libc compatibility hooks
+      --no-bus            disable system D-Bus timezone/hostname filtering
+      --hide-logs         mask /var/log and /run/log
+      --env-only          timezone environment/preload only; no namespaces
 
 PRESETS:
       --analysis          for unknown software: --net none (unless --proxy/--net given),
@@ -68,12 +74,17 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == sandbox.InitArg {
 		sandbox.Init() // never returns
 	}
+	if filepath.Base(os.Args[0]) == "tzspoof" {
+		os.Exit(tzCLI(os.Args[1:]))
+	}
 	os.Exit(cli(os.Args[1:]))
 }
 
 func cli(args []string) int {
 	if len(args) > 0 {
 		switch args[0] {
+		case "tzspoof":
+			return tzCLI(args[1:])
 		case "zones":
 			filter := ""
 			if len(args) > 1 {
@@ -125,6 +136,7 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		tz, hostname, machineID, netMode, proxyURL, logFile                   string
 		direct, hide, roBinds, rwBinds, dns                                   []string
 		privateTmp, privateRun, tmpHome, analysis, quiet, cleanEnv, noPreload bool
+		noBus, hideLogs, envOnly                                              bool
 	)
 	fs := pflag.NewFlagSet("ghostjail", pflag.ContinueOnError)
 	fs.SetInterspersed(false) // everything after the command belongs to it
@@ -145,6 +157,9 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 	fs.StringArrayVar(&rwBinds, "rw", nil, "")
 	fs.BoolVar(&cleanEnv, "clean-env", false, "")
 	fs.BoolVar(&noPreload, "no-preload", false, "")
+	fs.BoolVar(&noBus, "no-bus", false, "")
+	fs.BoolVar(&hideLogs, "hide-logs", false, "")
+	fs.BoolVar(&envOnly, "env-only", false, "")
 	fs.BoolVar(&analysis, "analysis", false, "")
 	fs.BoolVarP(&quiet, "quiet", "q", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -201,8 +216,8 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 	}
 	switch netMode {
 	case config.NetHost, config.NetNone:
-		if proxyURL != "" || len(direct) > 0 || logFile != "" {
-			return nil, o, fmt.Errorf("--proxy, --direct and --log need --net proxy")
+		if proxyURL != "" || len(direct) > 0 || logFile != "" || len(dns) > 0 {
+			return nil, o, fmt.Errorf("--proxy, --direct, --dns and --log need --net proxy")
 		}
 	case config.NetProxy:
 		if proxyURL == "" {
@@ -227,15 +242,15 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		}
 		switch {
 		case len(dns) == 0:
-			o.DoH = network.DefaultDoH
+			o.DNS = network.DefaultDoH
 		case len(dns) == 1 && dns[0] == "off":
 		default:
 			for _, u := range dns {
-				if err := network.ValidateDoH(u); err != nil {
+				if err := network.ValidateDNS(u); err != nil {
 					return nil, o, fmt.Errorf("--dns: %w", err)
 				}
 			}
-			o.DoH = dns
+			o.DNS = dns
 		}
 		if logFile != "" {
 			abs, err := filepath.Abs(logFile)
@@ -248,6 +263,10 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		return nil, o, fmt.Errorf("--net must be host, none or proxy")
 	}
 	s.Net = netMode
+	if envOnly && (s.Net != config.NetHost || s.Hostname != "" || s.MachineID != "" || s.PrivateTmp || s.PrivateRun || s.TmpHome || hideLogs || len(hide)+len(roBinds)+len(rwBinds) > 0) {
+		return nil, o, fmt.Errorf("--env-only cannot be combined with namespace or filesystem isolation options")
+	}
+	s.NoBus, s.HideLogs, s.EnvOnly, s.NoPreload = noBus, hideLogs, envOnly, noPreload
 
 	home := os.Getenv("HOME")
 	for _, h := range hide {
@@ -280,26 +299,7 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		s.Command = []string{shell}
 	}
 	s.CleanEnv = cleanEnv
-	if !noPreload {
-		s.PreloadPath = findPreload()
-	}
 	return s, o, nil
-}
-
-// findPreload locates libghostjail.so next to the binary or in lib dirs.
-func findPreload() string {
-	var cands []string
-	if exe, err := os.Executable(); err == nil {
-		dir := filepath.Dir(exe)
-		cands = append(cands, filepath.Join(dir, "libghostjail.so"), filepath.Join(dir, "..", "lib", "libghostjail.so"))
-	}
-	cands = append(cands, "/usr/local/lib/libghostjail.so", "/usr/lib/libghostjail.so")
-	for _, c := range cands {
-		if st, err := os.Stat(c); err == nil && st.Mode().IsRegular() {
-			return filepath.Clean(c)
-		}
-	}
-	return ""
 }
 
 func banner(s *config.Session, o network.Options) string {
@@ -319,8 +319,8 @@ func banner(s *config.Session, o network.Options) string {
 		if len(o.Bypass) > 0 {
 			netDesc += fmt.Sprintf(" (direct: %d ranges)", len(o.Bypass))
 		}
-		if len(o.DoH) > 0 {
-			netDesc += " dns=" + o.DoH[0]
+		if len(o.DNS) > 0 {
+			netDesc += " dns=" + o.DNS[0]
 		}
 	}
 	parts = append(parts, netDesc)

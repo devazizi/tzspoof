@@ -29,10 +29,56 @@ func ValidHostname(name string) bool {
 	return true
 }
 
-// HostsWithName prepends "127.0.1.1 <name>" so forward and reverse lookups
-// of the spoofed name resolve locally (first match wins in nss-files).
-func HostsWithName(orig, name string) string {
-	return fmt.Sprintf("# ghostjail: spoofed hostname\n127.0.1.1\t%s\n%s", name, orig)
+// Hosts generates the jail's hosts file without inheriting host mappings.
+func Hosts(name string) string {
+	hosts := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+	if name != "" {
+		hosts += fmt.Sprintf("127.0.1.1\t%s\n", name)
+	}
+	return hosts
+}
+
+// ScrubText replaces complete hostname words without modifying longer names.
+func ScrubText(text string, names []string, replacement string) string {
+	word := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+	}
+	var out strings.Builder
+	for off := 0; off < len(text); {
+		matched := 0
+		if off == 0 || !word(text[off-1]) {
+			for _, name := range names {
+				name = strings.TrimSpace(name)
+				end := off + len(name)
+				if name != "" && end <= len(text) && strings.EqualFold(text[off:end], name) && (end == len(text) || !word(text[end])) && len(name) > matched {
+					matched = len(name)
+				}
+			}
+		}
+		if matched > 0 {
+			out.WriteString(replacement)
+			off += matched
+		} else {
+			out.WriteByte(text[off])
+			off++
+		}
+	}
+	return out.String()
+}
+
+// ClockConfig rewrites distribution timezone keys while preserving other lines.
+func ClockConfig(text, zone string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		p := strings.TrimLeft(line, " \t")
+		for _, key := range []string{"ZONE=", "TIMEZONE="} {
+			if strings.HasPrefix(p, key) {
+				lines[i] = key + fmt.Sprintf("%q", zone)
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // NsswitchFilesFirst moves "files" to the front of the hosts: line. Modules

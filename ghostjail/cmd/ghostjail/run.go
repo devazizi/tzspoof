@@ -8,18 +8,49 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sabz/ghostjail/internal/busproxy"
 	"github.com/sabz/ghostjail/internal/config"
+	"github.com/sabz/ghostjail/internal/identity"
 	"github.com/sabz/ghostjail/internal/network"
+	"github.com/sabz/ghostjail/internal/preload"
 	"github.com/sabz/ghostjail/internal/sandbox"
 )
 
 // runSession starts the init process in new namespaces, serves its network
 // (if any) from the host namespace, and returns the command's exit code.
 func runSession(s *config.Session, netOpts network.Options) (int, error) {
+	if !s.NoPreload {
+		path, cleanup, err := preload.Extract()
+		if err != nil {
+			return 125, fmt.Errorf("extract preload: %w", err)
+		}
+		defer cleanup()
+		s.PreloadPath = path
+		if !s.EnvOnly {
+			s.Binds = append(s.Binds, config.Bind{Path: filepath.Dir(path)})
+		}
+	}
+	if !s.EnvOnly && !s.NoBus && !s.PrivateRun && (s.TZName != "" || s.Hostname != "") {
+		zone := s.TZName
+		if zone == "" {
+			zone = identity.CurrentZone()
+		}
+		p, err := busproxy.New(zone, s.Hostname, s.MachineID)
+		if err == nil {
+			defer p.Close()
+			s.BusSocket, s.RealNames = p.Path, p.Names
+		} else if !os.IsNotExist(err) && !s.Quiet {
+			fmt.Fprintf(os.Stderr, "ghostjail: warning: system bus proxy unavailable: %v\n", err)
+		}
+	}
+	if s.Hostname != "" && len(s.RealNames) == 0 {
+		s.RealNames = busproxy.Hostnames()
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return 1, fmt.Errorf("locate own binary: %w", err)
@@ -54,6 +85,9 @@ func runSession(s *config.Session, netOpts network.Options) (int, error) {
 		// init stage needs (mounts, sethostname, tun/netlink). Ambient caps
 		// survive that exec; init clears them before running the command.
 		AmbientCaps: []uintptr{unix.CAP_SYS_ADMIN, unix.CAP_NET_ADMIN},
+	}
+	if s.EnvOnly {
+		cmd.SysProcAttr = nil
 	}
 
 	// Caught (not ignored) signals are reset to default in the child by

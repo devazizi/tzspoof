@@ -183,7 +183,7 @@ class HostnameTest(unittest.TestCase):
         # link-local addresses of whatever interfaces are up, which varies by machine.
         self.assertEqual(out[0].split(), ["127.0.1.1", "STREAM", "build-01"])
         self.assertEqual(out[1].split(), ["127.0.1.1", "build-01"])
-        self.assertEqual(out[2], "1")  # original entries are kept
+        self.assertEqual(out[2], "2")  # private IPv4/IPv6 localhost entries
 
     def test_nsswitch_consults_files_first(self):
         out = lines(sandbox("$T -q -H build-01 utc grep ^hosts: /etc/nsswitch.conf"))
@@ -295,7 +295,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("--shell cannot be combined", res.stderr)
 
 
-@unittest.skipUnless((ROOT / "bin" / "libtzspoof.so").exists(), "run 'make' first")
+@unittest.skipUnless((ROOT / "ghostjail" / "internal" / "preload" / "libtzspoof.so").exists(), "run 'make' first")
 class PreloadAbiTest(unittest.TestCase):
     """libtzspoof.so is injected into programs that may bundle an older
     libc (e.g. staticx binaries), so it must not need recent symbol versions."""
@@ -307,7 +307,7 @@ class PreloadAbiTest(unittest.TestCase):
         import shutil
         if not shutil.which("objdump"):
             self.skipTest("objdump not installed")
-        dump = subprocess.run(["objdump", "-T", str(ROOT / "bin" / "libtzspoof.so")],
+        dump = subprocess.run(["objdump", "-T", str(ROOT / "ghostjail" / "internal" / "preload" / "libtzspoof.so")],
                               capture_output=True, text=True, check=True).stdout
         too_new = sorted({f"{m.group(0)} {line.split()[-1]}" for line in dump.splitlines()
                           for m in [re.search(r"GLIBC_(\d+)\.(\d+)", line)]

@@ -25,13 +25,15 @@ var _ proxy.Proxy = (*Router)(nil)
 
 // NewRouter routes destinations in bypass via direct (dialed from the host
 // namespace, so host VPN routes apply) and the rest to upstream. With
-// dohURLs, port 53 (UDP and TCP) is answered over DNS-over-HTTPS, which is
-// itself dialed through the same routing.
-func NewRouter(upstream, direct proxy.Proxy, bypass []netip.Prefix, dohURLs []string) *Router {
+// dnsURLs, jail port 53 (UDP and TCP) uses the configured upstream DNS
+// transports, following the same proxy/bypass policy as other connections.
+func NewRouter(upstream, direct proxy.Proxy, bypass []netip.Prefix, dnsURLs []string) *Router {
 	r := &Router{upstream: upstream, direct: direct, bypass: bypass}
-	if len(dohURLs) > 0 {
-		r.dns = NewResolver(dohURLs, func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
+	if len(dnsURLs) > 0 {
+		r.dns = NewResolver(dnsURLs, func(ctx context.Context, dst netip.AddrPort) (net.Conn, error) {
 			return r.pick(dst.Addr()).DialContext(ctx, tcpMetadata(dst))
+		}, func(dst netip.AddrPort) (net.PacketConn, error) {
+			return r.pick(dst.Addr()).DialUDP(&M.Metadata{Network: M.UDP, DstIP: dst.Addr(), DstPort: dst.Port()})
 		})
 	}
 	return r

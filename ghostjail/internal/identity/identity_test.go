@@ -58,10 +58,12 @@ func TestNsswitchFilesFirst(t *testing.T) {
 	}
 }
 
-func TestHostsWithName(t *testing.T) {
-	got := HostsWithName("127.0.0.1 localhost\n", "box")
-	if !strings.HasPrefix(got, "# ghostjail: spoofed hostname\n127.0.1.1\tbox\n127.0.0.1 localhost\n") {
-		t.Errorf("got %q", got)
+func TestHosts(t *testing.T) {
+	base := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
+	for name, want := range map[string]string{"": base, "box": base + "127.0.1.1\tbox\n"} {
+		if got := Hosts(name); got != want {
+			t.Errorf("Hosts(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 
@@ -72,5 +74,20 @@ func TestMachineID(t *testing.T) {
 	}
 	if ValidMachineID("ABCDEF0123456789abcdef0123456789") || ValidMachineID("abc") {
 		t.Error("ValidMachineID accepted invalid id")
+	}
+}
+
+func TestScrubText(t *testing.T) {
+	got := ScrubText("host HOST.example.org host-longer myhost host_name", []string{"host"}, "box")
+	if want := "box box.example.org host-longer myhost host_name"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestClockConfig(t *testing.T) {
+	in := "# distribution clock\n  ZONE=Europe/Paris\nUTC=true\nTIMEZONE=\"Europe/Paris\"\n"
+	want := "# distribution clock\nZONE=\"Asia/Tokyo\"\nUTC=true\nTIMEZONE=\"Asia/Tokyo\"\n"
+	if got := ClockConfig(in, "Asia/Tokyo"); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

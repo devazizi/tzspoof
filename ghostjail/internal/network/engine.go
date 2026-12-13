@@ -32,7 +32,7 @@ import (
 type Options struct {
 	Proxy   string         // e.g. socks5://127.0.0.1:2080, direct://, reject://
 	Bypass  []netip.Prefix // dialed directly from the host namespace
-	DoH     []string       // DNS-over-HTTPS URLs; empty disables jail DNS
+	DNS     []string       // HTTPS or UDP DNS URLs; empty disables jail DNS
 	LogFile string         // connection/DNS log; empty = silent
 }
 
@@ -86,7 +86,7 @@ func Start(tunFD int, o Options) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	router := NewRouter(upstream, directProxy, o.Bypass, o.DoH)
+	router := NewRouter(upstream, directProxy, o.Bypass, o.DNS)
 
 	dev, err := fdbased.Open(strconv.Itoa(tunFD), config.TunMTU, 0)
 	if err != nil {

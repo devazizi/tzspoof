@@ -58,9 +58,12 @@ func Init() {
 		fatal(fmt.Errorf("decode session: %w", err))
 	}
 
-	tunFD, err := build(&s)
-	if err != nil {
-		fatal(err)
+	tunFD := -1
+	if !s.EnvOnly {
+		tunFD, err = build(&s)
+		if err != nil {
+			fatal(err)
+		}
 	}
 
 	if tunFD >= 0 {
@@ -110,6 +113,20 @@ func build(s *config.Session) (int, error) {
 	if s.Hostname != "" {
 		if err := applyHostname(s, sc); err != nil {
 			return -1, err
+		}
+	}
+	if s.Net != config.NetHost || s.Hostname != "" {
+		if err := sc.WriteFile("hosts", identity.Hosts(s.Hostname), 0o644); err != nil {
+			return -1, err
+		}
+		// Fail closed: never run with inherited host mappings if replacement fails.
+		if err := mountOver(sc.fd, "hosts", false, "/etc/hosts"); err != nil {
+			return -1, err
+		}
+	}
+	if s.BusSocket != "" {
+		if err := mountOver(unix.AT_FDCWD, s.BusSocket, false, "/run/dbus/system_bus_socket"); err != nil {
+			return -1, fmt.Errorf("mount system bus proxy: %w", err)
 		}
 	}
 	if s.MachineID != "" {
@@ -175,6 +192,15 @@ func build(s *config.Session) (int, error) {
 			return -1, err
 		}
 	}
+	if s.HideLogs {
+		for _, d := range []string{"/var/log", "/run/log"} {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				if err := mountTmpfs(d, "0755"); err != nil {
+					return -1, err
+				}
+			}
+		}
+	}
 	if s.TmpHome {
 		home := os.Getenv("HOME")
 		if home == "" || home == "/" {
@@ -233,6 +259,22 @@ func applyTimezone(s *config.Session, sc *scratch) error {
 	if _, err := sc.replaceFile("timezone", "/etc/timezone"); err != nil {
 		warn(s, "could not replace /etc/timezone: %v", err)
 	}
+	for i, path := range []string{"/etc/sysconfig/clock", "/etc/conf.d/clock"} {
+		orig, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		name := fmt.Sprintf("clock-%d", i)
+		if err := sc.WriteFile(name, identity.ClockConfig(string(orig), s.TZName), 0o644); err != nil {
+			return err
+		}
+		if _, err := sc.replaceFile(name, path); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -244,11 +286,19 @@ func applyHostname(s *config.Session, sc *scratch) error {
 		return err
 	}
 	replace := map[string]string{"hostname": "/etc/hostname"}
-	if orig, err := os.ReadFile("/etc/hosts"); err == nil {
-		if err := sc.WriteFile("hosts", identity.HostsWithName(string(orig), s.Hostname), 0o644); err != nil {
+	for i, path := range []string{"/etc/printcap", "/etc/mailname", "/etc/machine-info"} {
+		orig, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		replace["hosts"] = "/etc/hosts"
+		name := fmt.Sprintf("hostname-%d", i)
+		if err := sc.WriteFile(name, identity.ScrubText(string(orig), s.RealNames, s.Hostname), 0o644); err != nil {
+			return err
+		}
+		replace[name] = path
 	}
 	if orig, err := os.ReadFile("/etc/nsswitch.conf"); err == nil {
 		if err := sc.WriteFile("nsswitch.conf", identity.NsswitchFilesFirst(string(orig)), 0o644); err != nil {
@@ -321,11 +371,15 @@ func buildEnv(s *config.Session) []string {
 			set["TZ"] = s.TZName
 			set["GHOSTJAIL_TZ"] = s.TZName
 			set["GHOSTJAIL_TZ_PATH"] = s.TZPath
+			set["TZSPOOF_ACTIVE"] = "1"
+			set["TZSPOOF_ZONE"] = s.TZName
+			set["TZSPOOF_TARGET_PATH"] = s.TZPath
 		}
 		if s.Hostname != "" {
 			set["GHOSTJAIL_HOSTNAME"] = s.Hostname
 			set["HOSTNAME"] = s.Hostname
 			set["HOST"] = s.Hostname
+			set["TZSPOOF_HOSTNAME"] = s.Hostname
 		}
 	}
 	preload := s.PreloadPath
@@ -389,11 +443,13 @@ func execCommand(s *config.Session) {
 	// No setuid/file-capability gains for anything started in the jail
 	// (sudo, su, ping with caps). Inside the user namespace setuid root
 	// could not work anyway; this makes the denial explicit.
-	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
-		fatal(fmt.Errorf("no_new_privs: %w", err))
-	}
-	if err := dropCapabilities(); err != nil {
-		fatal(err)
+	if !s.EnvOnly {
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			fatal(fmt.Errorf("no_new_privs: %w", err))
+		}
+		if err := dropCapabilities(); err != nil {
+			fatal(err)
+		}
 	}
 	err = syscall.Exec(path, argv, env)
 	fmt.Fprintf(os.Stderr, "ghostjail: exec %s: %v\n", path, err)

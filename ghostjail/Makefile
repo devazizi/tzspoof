@@ -1,44 +1,41 @@
-GO      ?= go
-CC      ?= gcc
-CFLAGS  ?= -Wall -Wextra -O2 -D_GNU_SOURCE -fstack-protector-strong
-PREFIX  ?= /usr/local
-BINDIR  ?= $(PREFIX)/bin
-LIBDIR  ?= $(PREFIX)/lib
+GO ?= go
+CC ?= cc
+PYTHON ?= $(abspath ../../.venv/bin/python)
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+BIN ?= ../bin/ghostjail
+PRELOAD = internal/preload/libtzspoof.so
 
-BIN     = bin/ghostjail
-PRELOAD = bin/libghostjail.so
+.PHONY: all test unit integration vet install clean
 
-.PHONY: all test unit integration vet install uninstall clean
+all: $(BIN)
+	mkdir -p bin
+	@if [ "$(abspath $(BIN))" != "$(abspath bin/ghostjail)" ]; then \
+		ln -sfn $(abspath $(BIN)) bin/ghostjail; \
+	fi
 
-all: $(BIN) $(PRELOAD)
+$(PRELOAD): internal/preload/source/hooks.c internal/preload/embed.go
+	cd internal/preload && $(CC) -Wall -Wextra -O2 -D_GNU_SOURCE -fstack-protector-strong -fPIC -shared source/hooks.c -o libtzspoof.so -ldl
 
-# Static, cgo-free binary: it must start inside fresh namespaces.
-$(BIN): $(shell find cmd internal -name '*.go') go.mod go.sum
-	@mkdir -p bin
+$(BIN): $(shell find cmd internal -name '*.go') go.mod go.sum $(PRELOAD)
+	mkdir -p $(dir $(BIN))
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags '-s -w' -o $@ ./cmd/ghostjail
 
-$(PRELOAD): preload/libghostjail.c
-	@mkdir -p bin
-	$(CC) $(CFLAGS) -fPIC -shared $< -o $@ -ldl
-
-vet:
+vet: $(PRELOAD)
 	$(GO) vet ./...
 
-unit:
+unit: $(PRELOAD)
 	$(GO) test ./...
 
 integration: all
-	python3 -I tests/test_ghostjail.py
+	GHOSTJAIL_BIN=$(abspath $(BIN)) $(PYTHON) -I tests/test_ghostjail.py
 
 test: vet unit integration
 
 install: all
-	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR)
+	install -d $(DESTDIR)$(BINDIR)
 	install -m 755 $(BIN) $(DESTDIR)$(BINDIR)/ghostjail
-	install -m 755 $(PRELOAD) $(DESTDIR)$(LIBDIR)/libghostjail.so
-
-uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/ghostjail $(DESTDIR)$(LIBDIR)/libghostjail.so
+	ln -sfn ghostjail $(DESTDIR)$(BINDIR)/tzspoof
 
 clean:
-	rm -rf bin
+	$(GO) clean ./...

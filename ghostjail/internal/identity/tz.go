@@ -15,6 +15,22 @@ import (
 // ZoneinfoDir is the system tz database location.
 const ZoneinfoDir = "/usr/share/zoneinfo"
 
+// CurrentZone uses session markers, then the native timezone configuration.
+func CurrentZone() string {
+	if zone := os.Getenv("TZ"); zone != "" {
+		return strings.TrimPrefix(zone, ":")
+	}
+	if path, err := os.Readlink("/etc/localtime"); err == nil {
+		if i := strings.Index(path, "zoneinfo/"); i >= 0 {
+			return path[i+len("zoneinfo/"):]
+		}
+	}
+	if b, err := os.ReadFile("/etc/timezone"); err == nil {
+		return strings.TrimSpace(string(b))
+	}
+	return "UTC"
+}
+
 // Zone is a resolved timezone: its canonical name and tzfile path.
 type Zone struct {
 	Name string // e.g. "Asia/Tokyo"

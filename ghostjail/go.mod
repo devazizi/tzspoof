@@ -3,6 +3,7 @@ module github.com/sabz/ghostjail
 go 1.27.1
 
 require (
+	github.com/godbus/dbus/v5 v5.1.0
 	github.com/spf13/pflag v1.0.10
 	github.com/vishvananda/netlink v1.3.1
 	github.com/xjasonlyu/tun2socks/v2 v2.7.0

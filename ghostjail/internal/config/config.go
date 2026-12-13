@@ -29,9 +29,15 @@ type Bind struct {
 type Session struct {
 	Command []string `json:"command"`
 
-	TZName   string `json:"tz_name,omitempty"`
-	TZPath   string `json:"tz_path,omitempty"`
-	Hostname string `json:"hostname,omitempty"`
+	TZName    string   `json:"tz_name,omitempty"`
+	TZPath    string   `json:"tz_path,omitempty"`
+	Hostname  string   `json:"hostname,omitempty"`
+	RealNames []string `json:"real_names,omitempty"`
+	NoBus     bool     `json:"no_bus"`
+	HideLogs  bool     `json:"hide_logs"`
+	BusSocket string   `json:"bus_socket,omitempty"`
+	EnvOnly   bool     `json:"env_only"`
+	NoPreload bool     `json:"no_preload"`
 
 	// MachineID replaces /etc/machine-id (and /var/lib/dbus/machine-id).
 	MachineID string `json:"machine_id,omitempty"`

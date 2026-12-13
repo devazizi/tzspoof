@@ -1,1 +1,3 @@
 bin
+ghostjail/internal/preload/*.so
+obj/

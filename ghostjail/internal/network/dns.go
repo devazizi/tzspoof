@@ -11,7 +11,10 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -23,6 +26,7 @@ import (
 
 const (
 	dnsTimeout     = 10 * time.Second
+	udpDNSTimeout  = 2 * time.Second
 	maxDNSResponse = 65535
 )
 
@@ -33,31 +37,47 @@ var DefaultDoH = []string{"https://1.1.1.1/dns-query", "https://8.8.8.8/dns-quer
 // dialFunc dials a TCP destination from the host side (proxy or direct).
 type dialFunc func(ctx context.Context, dst netip.AddrPort) (net.Conn, error)
 
-// Resolver answers jail DNS over DNS-over-HTTPS (RFC 8484). Port 443
-// passes networks that block DNS-over-TLS (853); queries never touch the
-// host resolver. Every query is logged (useful when analysing samples).
+type packetDialFunc func(dst netip.AddrPort) (net.PacketConn, error)
+
+// Resolver answers UDP/TCP jail DNS using the configured upstream transports.
+// Queries follow proxy routing and never use the host's system resolver.
 type Resolver struct {
-	urls   []string
-	client *http.Client
+	urls      []string
+	client    *http.Client
+	dial      dialFunc
+	dialUDP   packetDialFunc
+	preferred atomic.Uint32 // last successful endpoint; avoid repeated waits on a failed primary
 }
 
-// ValidateDoH checks that u is an https URL with an IP-literal host.
-func ValidateDoH(u string) error {
+// ValidateDNS accepts DoH or UDP DNS endpoints with IP-literal hosts.
+func ValidateDNS(u string) error {
 	p, err := url.Parse(u)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid DNS endpoint URL")
 	}
-	if p.Scheme != "https" {
-		return fmt.Errorf("DoH URL must use https: %s", u)
+	if p.Scheme != "https" && p.Scheme != "udp" {
+		return fmt.Errorf("DNS URL must use https or udp")
 	}
 	if _, err := netip.ParseAddr(p.Hostname()); err != nil {
-		return fmt.Errorf("DoH URL host must be an IP address (no bootstrap DNS): %s", u)
+		return fmt.Errorf("DNS URL host must be an IP address (no bootstrap DNS)")
+	}
+	if p.User != nil || p.Fragment != "" {
+		return fmt.Errorf("DNS URL must not contain credentials or a fragment")
+	}
+	if p.Port() != "" {
+		port, err := strconv.ParseUint(p.Port(), 10, 16)
+		if err != nil || port == 0 {
+			return fmt.Errorf("DNS port must be between 1 and 65535")
+		}
+	}
+	if p.Scheme == "udp" && (p.Path != "" || p.RawQuery != "" || p.ForceQuery) {
+		return fmt.Errorf("UDP DNS URL must contain only an IP address and optional port")
 	}
 	return nil
 }
 
 // NewResolver tries urls in order, dialing through dial.
-func NewResolver(urls []string, dial dialFunc) *Resolver {
+func NewResolver(urls []string, dial dialFunc, dialUDP packetDialFunc) *Resolver {
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			ap, err := netip.ParseAddrPort(addr)
@@ -72,26 +92,62 @@ func NewResolver(urls []string, dial dialFunc) *Resolver {
 		TLSHandshakeTimeout: dnsTimeout,
 		Proxy:               nil, // never use host proxy env vars
 	}
-	return &Resolver{urls: urls, client: &http.Client{Transport: tr, Timeout: dnsTimeout}}
+	return &Resolver{urls: append([]string(nil), urls...), dial: dial, dialUDP: dialUDP, client: &http.Client{Transport: tr, Timeout: dnsTimeout}}
 }
 
 // Exchange sends one DNS message and returns the response and the URL used.
 func (r *Resolver) Exchange(ctx context.Context, query []byte) ([]byte, string, error) {
-	var lastErr error
-	for _, u := range r.urls {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(query))
+	lastErr := fmt.Errorf("no DNS endpoints configured")
+	if len(r.urls) == 0 {
+		return nil, "", lastErr
+	}
+	start := int(r.preferred.Load()) % len(r.urls)
+	for i := range r.urls {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		index := (start + i) % len(r.urls)
+		u := r.urls[index]
+		// Reserve time for fallback endpoints. Previously the first stalled
+		// endpoint could consume the entire shared deadline.
+		budget := dnsTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			budget = time.Until(deadline) / time.Duration(len(r.urls)-i)
+		}
+		if strings.HasPrefix(u, "udp://") && budget > udpDNSTimeout {
+			budget = udpDNSTimeout
+		}
+		attempt, cancel := context.WithTimeout(ctx, budget)
+		if strings.HasPrefix(u, "udp://") {
+			body, err := r.exchangeUDP(attempt, u, query)
+			cancel()
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if err := responseError(query, body); err != nil {
+				lastErr = err
+				continue
+			}
+			r.preferred.Store(uint32(index))
+			return body, u, nil
+		}
+		req, err := http.NewRequestWithContext(attempt, http.MethodPost, u, bytes.NewReader(query))
 		if err != nil {
+			cancel()
 			return nil, "", err
 		}
 		req.Header.Set("Content-Type", "application/dns-message")
 		req.Header.Set("Accept", "application/dns-message")
 		resp, err := r.client.Do(req)
 		if err != nil {
+			cancel()
 			lastErr = err
 			continue
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxDNSResponse))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxDNSResponse+1))
 		resp.Body.Close()
+		cancel()
 		if err != nil {
 			lastErr = err
 			continue
@@ -100,9 +156,149 @@ func (r *Resolver) Exchange(ctx context.Context, query []byte) ([]byte, string, 
 			lastErr = fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
 			continue
 		}
+		if err := responseError(query, body); err != nil {
+			lastErr = err
+			continue
+		}
+		r.preferred.Store(uint32(index))
 		return body, u, nil
 	}
 	return nil, "", lastErr
+}
+
+func responseError(query, reply []byte) error {
+	if len(reply) > maxDNSResponse || !matchingReply(query, reply) {
+		return fmt.Errorf("invalid or mismatched DNS response")
+	}
+	var p dnsmessage.Parser
+	h, _ := p.Start(reply)
+	if h.Truncated {
+		return fmt.Errorf("upstream returned a truncated DNS response")
+	}
+	for _, skip := range []func() error{p.SkipAllQuestions, p.SkipAllAnswers, p.SkipAllAuthorities, p.SkipAllAdditionals} {
+		if err := skip(); err != nil {
+			return fmt.Errorf("malformed DNS response: %w", err)
+		}
+	}
+	// NXDOMAIN is a valid negative result, not a server failure. Retrying it
+	// against a different resolver could override split-horizon DNS policy.
+	if h.RCode != dnsmessage.RCodeSuccess && h.RCode != dnsmessage.RCodeNameError {
+		return fmt.Errorf("upstream DNS failure: %s", h.RCode)
+	}
+	return nil
+}
+
+func matchingReply(query, reply []byte) bool {
+	var q, r dnsmessage.Parser
+	qh, err := q.Start(query)
+	if err != nil || qh.Response {
+		return false
+	}
+	rh, err := r.Start(reply)
+	if err != nil || !rh.Response || rh.ID != qh.ID || rh.OpCode != qh.OpCode {
+		return false
+	}
+	qs, err := q.AllQuestions()
+	if err != nil {
+		return false
+	}
+	rs, err := r.AllQuestions()
+	if err != nil || len(qs) != len(rs) {
+		return false
+	}
+	for i := range qs {
+		if qs[i].Type != rs[i].Type || qs[i].Class != rs[i].Class || !strings.EqualFold(qs[i].Name.String(), rs[i].Name.String()) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Resolver) exchangeUDP(ctx context.Context, endpoint string, query []byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if r.dialUDP == nil {
+		return nil, fmt.Errorf("UDP DNS transport is unavailable")
+	}
+	if err := ValidateDNS(endpoint); err != nil {
+		return nil, err
+	}
+	u, _ := url.Parse(endpoint)
+	port := uint64(53)
+	if u.Port() != "" {
+		port, _ = strconv.ParseUint(u.Port(), 10, 16)
+	}
+	dst := netip.AddrPortFrom(netip.MustParseAddr(u.Hostname()), uint16(port))
+	pc, err := r.dialUDP(dst)
+	if err != nil {
+		return nil, err
+	}
+	defer pc.Close()
+	stop := context.AfterFunc(ctx, func() { pc.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := pc.SetDeadline(deadline); err != nil {
+			return nil, err
+		}
+	}
+	addr := net.UDPAddrFromAddrPort(dst)
+	if _, err := pc.WriteTo(query, addr); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, maxDNSResponse)
+	for {
+		n, from, err := pc.ReadFrom(buf)
+		if err != nil {
+			return nil, err
+		}
+		source, ok := from.(*net.UDPAddr)
+		if !ok || source.AddrPort().Addr().Unmap() != dst.Addr().Unmap() || source.Port != int(dst.Port()) || !matchingReply(query, buf[:n]) {
+			continue
+		}
+		var parser dnsmessage.Parser
+		header, _ := parser.Start(buf[:n])
+		if header.Truncated {
+			return r.exchangeTCP(ctx, dst, query)
+		}
+		return buf[:n], nil
+	}
+}
+
+// Truncated UDP answers are retried over TCP through the same routing policy.
+func (r *Resolver) exchangeTCP(ctx context.Context, dst netip.AddrPort, query []byte) ([]byte, error) {
+	if r.dial == nil {
+		return nil, fmt.Errorf("TCP DNS transport is unavailable")
+	}
+	c, err := r.dial(ctx, dst)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	stop := context.AfterFunc(ctx, func() { c.Close() })
+	defer stop()
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := c.SetDeadline(deadline); err != nil {
+			return nil, err
+		}
+	}
+	frame := binary.BigEndian.AppendUint16(nil, uint16(len(query)))
+	frame = append(frame, query...)
+	if _, err := io.Copy(c, bytes.NewReader(frame)); err != nil {
+		return nil, err
+	}
+	var size [2]byte
+	if _, err := io.ReadFull(c, size[:]); err != nil {
+		return nil, err
+	}
+	reply := make([]byte, binary.BigEndian.Uint16(size[:]))
+	if _, err := io.ReadFull(c, reply); err != nil {
+		return nil, err
+	}
+	if !matchingReply(query, reply) {
+		return nil, fmt.Errorf("invalid or mismatched TCP DNS response")
+	}
+	return reply, nil
 }
 
 func (r *Resolver) exchangeLogged(query []byte) ([]byte, error) {
@@ -111,10 +307,36 @@ func (r *Resolver) exchangeLogged(query []byte) ([]byte, error) {
 	resp, via, err := r.Exchange(ctx, query)
 	if err != nil {
 		log.Warnf("[DNS] %s: %v", describeQuery(query), err)
-		return nil, err
+		// Return a DNS error over both TCP and UDP instead of closing TCP
+		// with EOF or making UDP clients wait for a timeout.
+		return failureReply(query)
 	}
 	log.Infof("[DNS] %s via %s", describeQuery(query), via)
 	return resp, nil
+}
+
+func failureReply(query []byte) ([]byte, error) {
+	var p dnsmessage.Parser
+	h, err := p.Start(query)
+	if err != nil {
+		return nil, err
+	}
+	questions, err := p.AllQuestions()
+	if err != nil {
+		return nil, err
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true,
+		OpCode: h.OpCode, RecursionDesired: h.RecursionDesired,
+		RecursionAvailable: true, RCode: dnsmessage.RCodeServerFailure})
+	if err := b.StartQuestions(); err != nil {
+		return nil, err
+	}
+	for _, q := range questions {
+		if err := b.Question(q); err != nil {
+			return nil, err
+		}
+	}
+	return b.Finish()
 }
 
 func describeQuery(q []byte) string {
