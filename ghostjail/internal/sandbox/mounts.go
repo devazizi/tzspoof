@@ -10,11 +10,16 @@ import (
 	"github.com/sabz/ghostjail/internal/config"
 )
 
-// scratch is a private tmpfs that is never attached to the tree. It holds
-// replacement files that are then cloned over their targets. Files are
-// never unlinked: mounting over an unlinked file fails with ENOENT, which
-// would break nested sessions.
-type scratch struct{ fd int }
+// scratch is a private tmpfs temporarily attached to a directory so that
+// open_tree(OPEN_TREE_CLONE) can clone files from it (Linux rejects
+// OPEN_TREE_CLONE on detached fsmounts with EINVAL). Files are never unlinked:
+// mounting over an unlinked file fails with ENOENT, which would break nested
+// sessions. Close() detaches and removes the temporary mountpoint.
+type scratch struct {
+	fd       int
+	parentFD int
+	name     string
+}
 
 func newScratch() (*scratch, error) {
 	fs, err := unix.Fsopen("tmpfs", unix.FSOPEN_CLOEXEC)
@@ -29,10 +34,36 @@ func newScratch() (*scratch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fsmount: %w", err)
 	}
-	return &scratch{fd: mnt}, nil
+	dir, err := os.MkdirTemp("", "ghostjail-*")
+	if err != nil {
+		unix.Close(mnt)
+		return nil, fmt.Errorf("scratch dir: %w", err)
+	}
+	parentFD, err := unix.Open(filepath.Dir(dir), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		unix.Close(mnt)
+		_ = os.Remove(dir)
+		return nil, fmt.Errorf("open scratch parent: %w", err)
+	}
+	if err := unix.MoveMount(mnt, "", unix.AT_FDCWD, dir, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+		unix.Close(mnt)
+		unix.Close(parentFD)
+		_ = os.Remove(dir)
+		return nil, fmt.Errorf("attach scratch: %w", err)
+	}
+	return &scratch{fd: mnt, parentFD: parentFD, name: filepath.Base(dir)}, nil
 }
 
-func (s *scratch) Close() { unix.Close(s.fd) }
+func (s *scratch) Close() {
+	unix.Close(s.fd)
+	if s.parentFD >= 0 {
+		mountPath := fmt.Sprintf("/proc/self/fd/%d/%s", s.parentFD, s.name)
+		_ = unix.Unmount(mountPath, unix.MNT_DETACH)
+		_ = unix.Unlinkat(s.parentFD, s.name, unix.AT_REMOVEDIR)
+		unix.Close(s.parentFD)
+		s.parentFD = -1
+	}
+}
 
 func (s *scratch) WriteFile(name, content string, mode uint32) error {
 	fd, err := unix.Openat(s.fd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, mode)
