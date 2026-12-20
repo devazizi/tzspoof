@@ -277,7 +277,16 @@ class HostnameBusTest(unittest.TestCase):
 
 @unittest.skipUnless(TZSPOOF.exists(), "run 'make' first")
 class CliTest(unittest.TestCase):
-    """Option placement relative to TIMEZONE and the command."""
+    """Option parsing and exit codes for the tzspoof CLI."""
+
+    def test_command_exit_code_two_is_preserved(self):
+        res = sandbox("$T -q utc -- sh -c 'exit 2'")
+        self.assertEqual(res.returncode, 2, res.stderr)
+
+    def test_invalid_timezone_returns_one(self):
+        res = sandbox("$T -q nowhere-zone -- true")
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("not found", res.stderr)
 
     def test_options_after_timezone_with_shell(self):
         # Regression: "-s ZONE -H NAME" used to treat "-H NAME" as a command

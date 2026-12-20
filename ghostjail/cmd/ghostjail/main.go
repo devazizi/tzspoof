@@ -104,6 +104,11 @@ func cli(args []string) int {
 		}
 	}
 
+	return runCLI(args, 2)
+}
+
+// Only argument errors use the caller's usage code. A command may exit with any code.
+func runCLI(args []string, usageErrorCode int) int {
 	s, netOpts, err := parseRun(args)
 	if err == pflag.ErrHelp {
 		fmt.Printf(usage, version)
@@ -111,7 +116,7 @@ func cli(args []string) int {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ghostjail: %v\n", err)
-		return 2
+		return usageErrorCode
 	}
 	if !s.Quiet {
 		fmt.Fprintln(os.Stderr, banner(s, netOpts))

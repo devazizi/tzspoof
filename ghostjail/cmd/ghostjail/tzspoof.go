@@ -97,9 +97,5 @@ func tzCLI(args []string) int {
 	}
 	forward = append(forward, "--")
 	forward = append(forward, fs.Args()...)
-	code := cli(forward)
-	if code == 2 {
-		return 1
-	}
-	return code
+	return runCLI(forward, 1)
 }

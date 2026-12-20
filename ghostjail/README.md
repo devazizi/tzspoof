@@ -101,9 +101,11 @@ ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 Options go before the command; everything after the command (or `--`) is
 passed to it untouched.
 
-Exit codes: the command's own code; `128+N` if it was killed by signal N;
-`125` jail setup failed; `126` cannot execute; `127` command not found; `2`
-invalid options.
+Both CLIs preserve the command's exit code, including `2`, and return `128+N`
+if signal N killed the command. Invalid arguments return `2` in `ghostjail`
+and `1` in `tzspoof` or `ghostjail tzspoof`. Other exit codes include `125`
+for jail setup failure, `126` when the command cannot execute, and `127`
+when the command is missing.
 
 ### Faster DNS with UDP port 53
 
