@@ -221,8 +221,15 @@ syscalls.
   devices and files (for example `/dev/kvm` for group `kvm`) stay accessible.
 - With `--net none`, `--net proxy`, or `-H`, `/etc/hosts` is a private file
   containing IPv4/IPv6 localhost entries and, with `-H`, `127.0.1.1 NAME`.
-  Host mappings are not inherited. Setup fails if the file cannot be replaced.
-  Plain `--net host` sessions without `-H` keep the host's file.
+  Proxy mode also supplies `/etc/resolv.conf` pointing to `198.18.0.2`.
+  A private, read-only top-level `/etc` keeps these files in place even when
+  the host atomically replaces its copies. Setup fails if isolation fails.
+  Plain `--net host` sessions without `-H` keep the host's `/etc` layout.
+- The private directory uses one bind mount per other top-level entry in
+  `/etc`. Subdirectories retain their original contents and permissions.
+  In-place edits remain visible. Start a new session to pick up additions,
+  removals or replacements of top-level entries, including a host resolver
+  file replaced while using `-H --net host`.
 - DNS answers include AAAA records but the jail has no IPv6 route; programs
   fall back to IPv4.
 - `--hide` and `--tmp-home` mask paths, but an already open file descriptor

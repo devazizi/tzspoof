@@ -78,6 +78,25 @@ def _inner(mountpoint: str, localtime_kind: str, cmd: str) -> None:
            if not (k in ("TZ", "LD_PRELOAD") or k.startswith(("TZSPOOF_", "GHOSTJAIL"))
                    or k.lower().endswith("_proxy"))}
     env["G"] = str(GJ)
+    if cmd in ("--replace-network-files", "--replace-nested-network-files"):
+        # The writer must stay in the outer namespace. A rename from inside
+        # the jail itself would fail with EBUSY on the mounted files.
+        outer = [str(GJ), "-q", "-H", "outer", "--"] if cmd == "--replace-nested-network-files" else []
+        with subprocess.Popen(
+            [*outer, str(GJ), "-q", "-x", "reject://", "-H", "box", "--", "sh", "-ec",
+             "echo ready; read -r go; cat /etc/hosts /etc/resolv.conf"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env,
+        ) as jail:
+            if jail.stdout.readline() != "ready\n":
+                raise RuntimeError("jail failed to start")
+            for name, value in (("hosts", "127.0.0.1 blocked.invalid\n"),
+                                ("resolv.conf", "nameserver 127.0.0.53\n")):
+                replacement = fake_etc / (name + ".new")
+                replacement.write_text(value)
+                replacement.replace(fake_etc / name)
+            output, _ = jail.communicate("go\n", timeout=10)
+            print(output, end="")
+            sys.exit(jail.returncode)
     os.execve("/bin/sh", ["sh", "-c", cmd], env)
 
 
@@ -155,6 +174,20 @@ class IdentityTest(unittest.TestCase):
 
     def test_host_network_preserves_hosts_without_hostname(self):
         self.assertEqual(lines(sandbox("$G -q -n host -- cat /etc/hosts")), HOSTS_FIXTURE.splitlines())
+
+    def test_host_replacement_keeps_private_network_files(self):
+        for cmd in ("--replace-network-files", "--replace-nested-network-files"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(lines(sandbox(cmd)), [
+                    "127.0.0.1\tlocalhost", "::1\tlocalhost ip6-localhost ip6-loopback",
+                    "127.0.1.1\tbox", "nameserver 198.18.0.2",
+                ])
+
+    def test_network_files_preserve_outer_etc_mounts(self):
+        out = lines(sandbox("$G -q -t tokyo --hide /etc/machine-id -- $G -q -n none -- "
+                            "sh -ec 'test ! -s /etc/machine-id; cat /etc/timezone; "
+                            "env -u LD_PRELOAD readlink /etc/localtime'"))
+        self.assertEqual(out, ["Asia/Tokyo", str(ZONEINFO / "Asia/Tokyo")])
 
     def test_nested_network_namespace_drops_outer_hosts(self):
         out = lines(sandbox("$G -q -H outer -- $G -q -n none -- cat /etc/hosts"))

@@ -8,6 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sabz/ghostjail/internal/config"
+	"github.com/sabz/ghostjail/internal/identity"
 )
 
 // scratch is a private tmpfs temporarily attached to a directory so that
@@ -84,11 +85,64 @@ func (s *scratch) Symlink(name, target string) error {
 	return nil
 }
 
+// A host rename over a file mount detaches it even in a private mount
+// namespace. Give the network files stable names in a private /etc. Clone
+// the other top-level entries without copying their contents or following
+// symlinks. Recursive clones retain existing submounts, including outer jails.
+func mountNetworkFiles(sc *scratch, s *config.Session) error {
+	etc, err := os.Open("/etc")
+	if err != nil {
+		return err
+	}
+	defer etc.Close()
+	entries, err := etc.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+
+	if err := unix.Mkdirat(sc.fd, "etc", 0o755); err != nil {
+		return err
+	}
+	if err := sc.WriteFile("etc/hosts", identity.Hosts(s.Hostname), 0o644); err != nil {
+		return err
+	}
+	if s.Net == config.NetProxy {
+		if err := sc.WriteFile("etc/resolv.conf", "nameserver "+config.TunDNSServer+"\n", 0o644); err != nil {
+			return err
+		}
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "hosts" || (name == "resolv.conf" && s.Net == config.NetProxy) {
+			continue
+		}
+		path := "etc/" + name
+		if entry.IsDir() {
+			err = unix.Mkdirat(sc.fd, path, 0o755)
+		} else {
+			err = sc.WriteFile(path, "", 0o000)
+		}
+		if err != nil {
+			return err
+		}
+		target := fmt.Sprintf("/proc/self/fd/%d/%s", sc.fd, path)
+		if err := mountOver(int(etc.Fd()), name, true, target); err != nil {
+			return fmt.Errorf("preserve /etc/%s: %w", name, err)
+		}
+	}
+	if err := mountOver(sc.fd, "etc", false, "/etc"); err != nil {
+		return err
+	}
+	// Protect only the new directory and generated files. Cloned submounts
+	// keep their original permissions and mount flags.
+	return unix.MountSetattr(unix.AT_FDCWD, "/etc", 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY})
+}
+
 // mountOver clones dirfd/path as a detached mount and attaches it at
 // target without following a symlink at target (legacy mount(2) always
 // follows, which overlays the file a symlinked /etc/localtime points to).
 func mountOver(dirfd int, path string, nofollowSrc bool, target string) error {
-	flags := uint(unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC)
+	flags := uint(unix.OPEN_TREE_CLONE | unix.OPEN_TREE_CLOEXEC | unix.AT_RECURSIVE)
 	if nofollowSrc {
 		flags |= unix.AT_SYMLINK_NOFOLLOW
 	}

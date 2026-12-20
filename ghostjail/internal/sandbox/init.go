@@ -105,6 +105,11 @@ func build(s *config.Session) (int, error) {
 	}
 	defer sc.Close()
 
+	if s.Net != config.NetHost || s.Hostname != "" {
+		if err := mountNetworkFiles(sc, s); err != nil {
+			return -1, fmt.Errorf("isolate network files: %w", err)
+		}
+	}
 	if s.TZPath != "" {
 		if err := applyTimezone(s, sc); err != nil {
 			return -1, err
@@ -112,15 +117,6 @@ func build(s *config.Session) (int, error) {
 	}
 	if s.Hostname != "" {
 		if err := applyHostname(s, sc); err != nil {
-			return -1, err
-		}
-	}
-	if s.Net != config.NetHost || s.Hostname != "" {
-		if err := sc.WriteFile("hosts", identity.Hosts(s.Hostname), 0o644); err != nil {
-			return -1, err
-		}
-		// Fail closed: never run with inherited host mappings if replacement fails.
-		if err := mountOver(sc.fd, "hosts", false, "/etc/hosts"); err != nil {
 			return -1, err
 		}
 	}
@@ -147,14 +143,6 @@ func build(s *config.Session) (int, error) {
 		}
 	}
 	if s.Net == config.NetProxy {
-		if err := sc.WriteFile("resolv.conf", "nameserver "+config.TunDNSServer+"\n", 0o644); err != nil {
-			return -1, err
-		}
-		if ok, err := sc.replaceFile("resolv.conf", "/etc/resolv.conf"); err != nil {
-			return -1, err
-		} else if !ok {
-			warn(s, "/etc/resolv.conf does not exist; DNS inside the jail may not work")
-		}
 		if tunFD, err = createTun(); err != nil {
 			return -1, err
 		}
