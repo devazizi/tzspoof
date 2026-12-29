@@ -1,9 +1,11 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -65,13 +67,37 @@ func ParseProxy(s string) (proxy.Proxy, error) {
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return nil, fmt.Errorf("parse proxy %q: %w", s, err)
+		// url.Parse errors quote their input, which may contain a password.
+		return nil, errors.New("invalid proxy URL (want SCHEME://[USER:PASSWORD@]HOST:PORT, special characters percent-encoded)")
 	}
 	p, err := proxy.Parse(u)
 	if err != nil {
-		return nil, fmt.Errorf("proxy %q: %w", s, err)
+		return nil, fmt.Errorf("proxy %s: %w", RedactProxy(s), err)
 	}
 	return p, nil
+}
+
+// RedactProxy returns the proxy URL for display, without its credentials.
+func RedactProxy(s string) string {
+	if !strings.Contains(s, "://") {
+		s = "socks5://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return "(invalid URL)"
+	}
+	address := u.Host
+	if address == "" {
+		address = u.Path // SOCKS5 over a Unix socket
+	}
+	switch {
+	case u.User != nil:
+		// The user part alone can hold the password too: ss://BASE64@host.
+		address = "***@" + address
+	case u.Scheme == "ss":
+		address = "***" // legacy form: everything is one base64 string
+	}
+	return u.Scheme + "://" + address
 }
 
 // SetupLogging routes the stack's log to path (JSON lines), or discards it.
@@ -80,6 +106,13 @@ func SetupLogging(path string) error {
 		log.SetLogger(zap.NewNop())
 		return nil
 	}
+	// The log lists every destination, so keep it private; zap would create it
+	// world-readable. An existing file keeps its mode.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("open log: %w", err)
+	}
+	f.Close()
 	cfg := zap.NewProductionConfig()
 	cfg.OutputPaths = []string{path}
 	cfg.ErrorOutputPaths = []string{path}

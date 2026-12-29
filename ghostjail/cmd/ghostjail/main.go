@@ -320,7 +320,7 @@ func banner(s *config.Session, o network.Options) string {
 	}
 	netDesc := "net=" + s.Net
 	if s.Net == config.NetProxy {
-		netDesc += " via " + o.Proxy
+		netDesc += " via " + network.RedactProxy(o.Proxy)
 		if len(o.Bypass) > 0 {
 			netDesc += fmt.Sprintf(" (direct: %d ranges)", len(o.Bypass))
 		}
