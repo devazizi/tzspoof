@@ -1,0 +1,24 @@
+Usage: {cmd} [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
+
+Runs COMMAND, or your shell, in another timezone. ZONE is a short name (tokyo),
+a full name (Europe/London) or a search term.
+
+  -s, --shell           start your shell (also the default)
+  -H, --hostname NAME   change the hostname as well
+  -e, --env-only        only set environment variables, no private session
+  -p, --preload         accepted for old scripts; the hooks are always loaded
+  -q, --quiet           no banner and no warnings
+      --no-bus          do not filter timezone and hostname on the system bus
+      --hide-logs       hide /var/log and /run/log
+  -l, --list [FILTER]   list timezones
+  -c, --current         show the current timezone
+  -v, --version         show the version
+  -h, --help            this help
+
+EXAMPLES
+  {cmd} tokyo                         your shell in Tokyo
+  {cmd} -q utc -- date                one command
+  {cmd} ny -H build-01 -- make test   another hostname as well
+  {cmd} -l america                    find a timezone
+
+For network and file options, see "ghostjail --help".

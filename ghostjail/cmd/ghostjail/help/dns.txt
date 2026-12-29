@@ -1,0 +1,30 @@
+Sessions with "-x" or "-n proxy" have their own resolver. By default it asks
+https://1.1.1.1/dns-query and then https://8.8.8.8/dns-query, both through the
+proxy, so neither your provider nor your local network sees the names.
+
+FORMS
+  --dns https://IP/dns-query    DNS over HTTPS, encrypted, works with any proxy
+  --dns udp://IP:53             plain DNS; the proxy has to support UDP
+  --dns off                     no DNS at all
+
+EXAMPLES
+  # Another server
+  {cmd} -x socks5://127.0.0.1:2080 --dns https://9.9.9.9/dns-query
+
+  # A first choice and a backup
+  {cmd} -x socks5://127.0.0.1:2080 --dns https://8.8.8.8/dns-query --dns https://9.9.9.9/dns-query
+
+  # The DNS server of the office, reached directly
+  {cmd} -x socks5://127.0.0.1:2080 --direct private --dns udp://10.0.0.53:53
+
+  # Is it fast enough?
+  {cmd} doctor -x socks5://127.0.0.1:2080 --dns https://8.8.8.8/dns-query
+
+HOW SERVERS ARE CHOSEN
+  The first one is asked first. If it fails, the next one is asked, and the one
+  that answered is preferred from then on. A server that never answers can delay
+  the first lookup by about 5 seconds with two servers. If "doctor" reports slow
+  DNS, put another server first.
+
+  "No such name" is a valid answer, so no other server is asked. A name that
+  only the office server knows needs that server as the first one.

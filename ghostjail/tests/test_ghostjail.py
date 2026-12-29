@@ -396,6 +396,31 @@ class CliTest(unittest.TestCase):
         self.assertEqual(sandbox("$G -q -- /nonexistent").returncode, 127)
         self.assertEqual(sandbox("$G -q -- sh -c 'kill -TERM $$'").returncode, 128 + 15)
 
+    def test_help(self):
+        def text(args: str) -> str:
+            r = subprocess.run([str(GJ), *args.split()], capture_output=True, text=True, timeout=20, env=CLEAN_ENV)
+            self.assertEqual((r.returncode, r.stderr), (0, ""), args)
+            return r.stdout
+        overview = text("--help")
+        self.assertIn(f"  {GJ} -x socks5://127.0.0.1:2080\n", overview)  # as typed, to copy
+        for args in ("-h", "help", "help --help", "run --help", "status --help", "version -h", "-n none --help"):
+            self.assertEqual(text(args), overview, args)
+        for args, topic in (("doctor --help", "doctor"), ("doctor -n none -h", "doctor"), ("zones --help", "identity"),
+                            ("tzspoof --help", "tzspoof"), ("tzspoof tokyo -h", "tzspoof")):
+            self.assertEqual(text(args), text(f"help {topic}"), args)
+            self.assertNotEqual(text(args), overview, args)
+        topics = re.findall(r"^  (\S+) {2,}", overview.split("MORE HELP:")[1], re.M)
+        self.assertGreater(len(topics), 9)
+        everything = text("help all")
+        for topic in topics:
+            self.assertIn(text(f"help {topic}"), everything)
+        r = subprocess.run([str(GJ), "help", "nope"], capture_output=True, text=True, timeout=20, env=CLEAN_ENV)
+        self.assertEqual((r.returncode, r.stdout), (2, ""))
+        self.assertIn("examples, profiles", r.stderr)
+        # Only a leading "help" is ours.
+        self.assertEqual(sandbox("$G -q -- help").returncode, 127)
+        self.assertEqual(lines(sandbox("$G -q -- sh -c 'echo $1' sh --help")), ["--help"])
+
     def test_profile(self):
         with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
             (Path(d) / "ghostjail").mkdir()

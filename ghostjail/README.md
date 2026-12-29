@@ -84,9 +84,15 @@ ghostjail [run] [OPTIONS] [--] [COMMAND [ARGS...]]   (default: $SHELL)
 ghostjail zones [FILTER]
 ghostjail doctor [OPTIONS]                           (check a session with OPTIONS)
 ghostjail status
+ghostjail help [TOPIC]                               (details and examples)
 ghostjail version
 ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 ```
+
+`ghostjail --help` lists all options. `ghostjail help TOPIC` explains one subject
+with examples: `examples`, `profiles`, `network`, `dns`, `services`, `files`,
+`analysis`, `identity`, `doctor`, `errors`, or `all`. To run a program that is
+called `help`, write `ghostjail -- help`.
 
 | Option | Meaning |
 |---|---|
@@ -379,6 +385,7 @@ signal your other processes.
 
 ```
 cmd/ghostjail/       CLI and host-side session (namespaces, handshake, signals)
+cmd/ghostjail/help/  texts of --help and "help TOPIC"
 internal/sandbox/    in-jail init: mounts, hostname, eth0, capability drop, exec
 internal/network/    host-side stack: router, UDP/DoH resolver, logging
 internal/identity/   timezone resolution, hostname rules, /etc file contents

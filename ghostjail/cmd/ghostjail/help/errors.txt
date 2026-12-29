@@ -1,0 +1,54 @@
+"{cmd} doctor", with the options of your session, finds most problems.
+
+MESSAGES
+  the proxy is not reachable
+      The proxy does not run, or the address or port is wrong. Connections in
+      the session will fail.
+
+  exec: "NAME": executable file not found in $PATH
+      A typing error, or --tmp-home hides the program. Show it again:
+      {cmd} --tmp-home --ro ~/.local/bin -- NAME
+
+  timezone "NAME" is ambiguous
+      Several timezones match. Pick one from "{cmd} zones NAME".
+
+  --proxy, --direct, --dns and --log need --net proxy
+      They do nothing with "-n host" and "-n none". Add "-x URL", or use a
+      profile without them.
+
+  --allow NAME: not running, or: no such file or directory
+      That service does not run on the host. The session starts without it.
+
+  cannot create user namespace
+      The system forbids it to normal users. Check these settings:
+      sysctl kernel.unprivileged_userns_clone user.max_user_namespaces
+
+  open /dev/net/tun
+      The kernel module is missing: sudo modprobe tun
+
+  an outer sandbox forbids mounts
+      You are inside a session already. Start the outer one with --allow-mounts.
+
+  mount private /proc
+      A container forbids it. Use --host-pid there.
+
+SYMPTOMS
+  Names do not resolve, or the first lookup takes seconds
+      Put another server first: --dns https://8.8.8.8/dns-query
+
+  A program cannot open a window, play sound or find your SSH keys
+      Allow the service, see "{cmd} help services".
+
+  sudo: The "no new privileges" flag is set
+      A session cannot get more rights. Run the sudo command outside.
+
+  localhost:PORT refuses connections
+      localhost is the session itself, see "{cmd} help network".
+
+EXIT CODES
+  The exit code of the command, or 128 + N if signal N ended it. Otherwise:
+    2     invalid options
+    125   the session could not be started
+    126   the command cannot be executed
+    127   the command was not found
+  "doctor" returns 1 if it found a problem.

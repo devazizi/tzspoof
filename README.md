@@ -47,7 +47,9 @@ bin/ghostjail doctor -p work
 bin/ghostjail --analysis -t ny -H desktop-7 -- /usr/bin/env
 ```
 
-See [the full CLI and operational guide](ghostjail/README.md).
+`bin/ghostjail --help` lists all options, and `bin/ghostjail help examples` shows
+commands for common tasks. See also
+[the full CLI and operational guide](ghostjail/README.md).
 
 ## Behavior and migration
 

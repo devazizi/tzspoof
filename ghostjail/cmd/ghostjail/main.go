@@ -22,68 +22,6 @@ import (
 
 const version = "0.2.0"
 
-const usage = `ghostjail %s - rootless identity spoofing and network jail
-
-USAGE:
-  ghostjail [run] [OPTIONS] [--] [COMMAND [ARGS...]]   (default: $SHELL)
-  ghostjail zones [FILTER]                             list timezones
-  ghostjail doctor [OPTIONS]                           start a session with OPTIONS and check it
-  ghostjail status                                     show the current session
-  ghostjail version
-  ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
-
-PROFILES:
-  -p, --profile NAME      read options from ~/.config/ghostjail/NAME.conf, one per line; options on
-                          the command line win, and repeatable ones add up
-
-IDENTITY:
-  -t, --tz ZONE           timezone: alias (tokyo, ny), name (Europe/London) or search term
-  -H, --hostname NAME     hostname (UTS namespace, /etc/hostname, /etc/hosts)
-      --machine-id ID     replace /etc/machine-id: "random" or 32 lowercase hex characters
-
-NETWORK:
-  -n, --net MODE          host | none | proxy  (default: proxy if --proxy is set, else host)
-  -x, --proxy URL         upstream for --net proxy: socks5://H:P, http://H:P, ss://..., direct://, reject://
-                          (default socks5://127.0.0.1:2080). The jail has no other route: kill switch.
-                          With none and proxy, host processes and Unix sockets (session bus, Docker,
-                          X11/Wayland, tmux, agents) are out of reach too
-      --allow NAME        expose a host service again: ssh-agent, gpg-agent, wayland, x11, audio,
-                          session-bus; repeatable or comma-separated. --rw SOCKET does it for others
-      --direct CIDR       dial CIDR directly from the host network (VPN/intranet); repeatable.
-                          "private" = 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-      --dns URL           DNS endpoint: https://IP/dns-query or udp://IP:53; repeatable
-                          (default https://1.1.1.1/dns-query, https://8.8.8.8/dns-query); "off" disables
-                          UDP needs proxy UDP support or an explicit --direct route; reply timeout 2s
-                          Failover on timeout/server failure; last successful server is preferred
-  -l, --log FILE          log every connection and DNS query (JSON lines)
-
-FILESYSTEM:
-      --private-tmp       empty /tmp, /var/tmp and /dev/shm
-      --private-run       empty /run: hides host sockets (docker.sock, D-Bus, ssh/gpg agents)
-      --tmp-home          empty $HOME (hides ~/.ssh, ~/.kube, browser profiles, ...)
-      --hide PATH         mask a file or directory; repeatable
-      --ro PATH           expose PATH read-only (even under a hidden $HOME/tmp); repeatable
-      --rw PATH           expose PATH read-write; repeatable
-      --clean-env         start with a minimal environment (PATH, HOME, USER, SHELL, TERM, LANG, LC_*)
-      --allow-mounts      with --net none/proxy: let programs mount filesystems (bwrap, Flatpak, a
-                          nested ghostjail); sockets the host creates later are then reachable
-      --host-pid          keep the host's process list with --net none/proxy; background processes
-                          then outlive the session
-      --no-preload        disable the embedded libc compatibility hooks
-      --no-bus            disable system D-Bus timezone/hostname filtering
-      --hide-logs         mask /var/log and /run/log
-      --env-only          timezone environment/preload only; no namespaces
-
-PRESETS:
-      --analysis          for unknown software: --net none (unless --proxy/--net given),
-                          private process list, --private-tmp, --private-run, --tmp-home, random --machine-id,
-                          --clean-env, --no-preload
-
-OTHER:
-  -q, --quiet             no banner or warnings
-  -h, --help              this help
-`
-
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == sandbox.InitArg {
 		sandbox.Init() // never returns
@@ -98,8 +36,13 @@ func main() {
 }
 
 func cli(args []string) int {
+	if len(args) > 1 && isHelpFlag(args[1]) && commandTopics[args[0]] != "" {
+		return help(args[:1])
+	}
 	if len(args) > 0 {
 		switch args[0] {
+		case "help":
+			return help(args[1:])
 		case "tzspoof":
 			return tzCLI(args[1:])
 		case "zones":
@@ -130,8 +73,7 @@ func cli(args []string) int {
 func runCLI(args []string, usageErrorCode int) int {
 	s, netOpts, err := parseRun(args)
 	if err == pflag.ErrHelp {
-		fmt.Printf(usage, version)
-		return 0
+		return help(nil)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ghostjail: %v\n", err)

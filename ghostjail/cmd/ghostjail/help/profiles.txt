@@ -1,0 +1,45 @@
+A profile is a file with one option per line, written as on the command line.
+"{cmd} -p work" reads ~/.config/ghostjail/work.conf.
+
+CREATE ONE
+  mkdir -p ~/.config/ghostjail
+  nano ~/.config/ghostjail/work.conf
+  chmod 600 ~/.config/ghostjail/work.conf
+
+  Example content:
+
+    # office proxy, intranet direct
+    --proxy socks5://127.0.0.1:2080
+    --direct private
+    --dns https://8.8.8.8/dns-query
+    --allow ssh-agent,wayland
+    -t london
+
+USE IT
+  # Your shell
+  {cmd} -p work
+
+  # One program, with an additional option
+  {cmd} -p work -H box -- firefox
+
+  # Check it
+  {cmd} doctor -p work
+
+  # Which profiles are there?
+  ls ~/.config/ghostjail
+
+RULES
+  - The value is the rest of the line, so spaces need no quotes. "~/" at its
+    start is your home directory. $HOME and other variables are not replaced.
+  - "#" starts a comment, at the start of a line or after a space. Put a value
+    that contains " #" in quotes.
+  - Options on the command line win: "{cmd} -p work -t tokyo" uses Tokyo.
+  - Repeatable options add up, with those of the profile first: --direct, --dns,
+    --hide, --ro, --rw and --allow.
+  - Switch off an option without a value like this: --private-tmp=false
+  - A profile cannot contain a command or another profile.
+  - A profile with --proxy, --direct, --dns or --log does not work with
+    "-n none" or "-n host". Make a second profile for that.
+
+Sessions with --net none or proxy see ~/.config/ghostjail as empty, because a
+proxy URL may contain a password.

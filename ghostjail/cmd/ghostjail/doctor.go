@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
 	"github.com/sabz/ghostjail/internal/config"
@@ -60,6 +61,9 @@ func (r *report) fail(topic, format string, args ...any) {
 // side what only the host can know, and the rest from inside, as programs see it.
 func doctor(args []string) int {
 	s, o, err := parseRun(args)
+	if err == pflag.ErrHelp {
+		return help([]string{"doctor"})
+	}
 	if err == nil && len(s.Command) > 0 {
 		err = errors.New("doctor takes only options, no command")
 	}

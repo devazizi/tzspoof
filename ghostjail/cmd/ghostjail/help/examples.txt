@@ -1,0 +1,61 @@
+EVERYDAY WORK
+  # Shell through a proxy, office network and VPN directly
+  {cmd} -x socks5://127.0.0.1:2080 --direct private
+
+  # Proxy with a password. Write @ as %40, : as %3A, / as %2F and # as %23.
+  # Better in a profile: other users can see your command lines
+  {cmd} -x 'http://user:p%40ss@proxy.example.com:3128' -- curl https://example.com
+
+  # git over ssh, with the keys in your running agent
+  {cmd} -x socks5://127.0.0.1:2080 --allow ssh-agent -- git fetch
+
+  # kubectl: one cluster network directly, everything else through the proxy
+  {cmd} -x socks5://127.0.0.1:2080 --direct 10.20.0.0/16 -- kubectl get nodes
+
+  # Several commands in one session
+  {cmd} -q -x socks5://127.0.0.1:2080 -- sh -c 'git pull && make'
+
+CHECKS
+  # Is this setup safe and working?
+  {cmd} doctor -x socks5://127.0.0.1:2080 --direct private
+
+  # Which address do websites see?
+  {cmd} -q -x socks5://127.0.0.1:2080 -- curl -s https://www.cloudflare.com/cdn-cgi/trace
+
+  # Am I inside a session? ($GHOSTJAIL is 1 there, unless you use --clean-env)
+  {cmd} status
+
+TIMEZONE AND NAME
+  # What time is it in Tokyo?
+  {cmd} -q -t tokyo -- date
+
+  # Test a program in another timezone, on a machine with another name
+  {cmd} -t America/New_York -H build-01 --machine-id random -- ./run-tests
+
+OFFLINE
+  # Does the build work without downloading anything?
+  {cmd} -n none -- make
+
+  # Open a document that must not load anything from the internet
+  {cmd} -n none --allow wayland,x11 -- libreoffice report.odt
+
+WATCH WHAT A PROGRAM CONNECTS TO
+  # Let it connect normally and log every connection and DNS query
+  {cmd} -x direct:// -l net.log -- ./program
+
+  # Refuse everything, but log what it tried
+  {cmd} -x reject:// -l net.log -- ./program
+
+  # Read the log: only the text, or how often each name was looked up
+  jq -r .msg net.log
+  jq -r '.msg | capture("^\\[DNS\\] (?<name>\\S+)\\.").name' net.log | sort | uniq -c
+
+KEEP FILES PRIVATE
+  # An installer that sees only the current directory, not the rest of your home
+  {cmd} -x socks5://127.0.0.1:2080 --tmp-home --private-tmp --rw . -- npm install
+
+  # Everything as usual, except two secrets
+  {cmd} -x socks5://127.0.0.1:2080 --hide ~/.ssh --hide ~/.kube
+
+  # Unknown software: offline, empty home; results go to ./out
+  {cmd} --analysis --ro ./sample --rw ./out -- ./sample/run

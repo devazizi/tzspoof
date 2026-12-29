@@ -1,0 +1,43 @@
+"{cmd} doctor [OPTIONS]" starts a session with OPTIONS and tests it from the
+inside. It exits with 0, or with 1 if it found a problem. Use the same options
+as for your real session, but no command.
+
+EXAMPLES
+  # Check a profile
+  {cmd} doctor -p work
+
+  # Check a proxy
+  {cmd} doctor -x socks5://127.0.0.1:2080 --direct private
+
+  # Use it in a script: start only if everything is fine
+  {cmd} doctor -p work && {cmd} -p work -- ./job.sh
+
+LEVELS
+  ok      works as it should
+  info    nothing wrong, but good to know
+  warn    works, but protects less or is slow
+  FAIL    a problem; the exit code is 1
+
+WHAT IT CHECKS
+  network      warns if the session shares the host's network
+  barrier      can it reach sockets that the host creates later?
+  allowed      host services that you allowed
+  blocked      host services that it cannot use; --allow NAME changes that
+  proxy        does the proxy accept connections?
+  dns          does a lookup work, and how long does it take?
+  internet     does HTTPS work, and which address do websites see?
+  hostname, timezone, machine-id
+               do programs see the values you chose?
+  privileges   no capabilities, and sudo has no effect
+  processes    are the host's processes hidden?
+  sockets      tries to connect to every host socket
+  cards        are the host's network cards and MAC addresses hidden?
+
+IF IT REPORTS A PROBLEM
+  proxy FAIL      The proxy does not run, or the address or port is wrong.
+  dns FAIL, slow  Put another server first: --dns https://8.8.8.8/dns-query
+  internet FAIL   DNS works, so the proxy probably refuses the connection.
+  sockets FAIL    A program could get around the proxy. Do not use this session
+                  for anything important, and please report it.
+
+The internet check sends one request to www.cloudflare.com through the session.
