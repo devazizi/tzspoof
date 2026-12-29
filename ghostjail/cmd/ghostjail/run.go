@@ -26,13 +26,19 @@ import (
 func runSession(s *config.Session, netOpts network.Options) (int, error) {
 	if !s.NoPreload {
 		path, cleanup, err := preload.Extract()
-		if err != nil {
+		switch {
+		case errors.Is(err, preload.ErrNoExecDir):
+			if !s.Quiet {
+				fmt.Fprintf(os.Stderr, "ghostjail: warning: libc hooks disabled: %v (set TMPDIR to change this)\n", err)
+			}
+		case err != nil:
 			return 125, fmt.Errorf("extract preload: %w", err)
-		}
-		defer cleanup()
-		s.PreloadPath = path
-		if !s.EnvOnly {
-			s.Binds = append(s.Binds, config.Bind{Path: filepath.Dir(path)})
+		default:
+			defer cleanup()
+			s.PreloadPath = path
+			if !s.EnvOnly {
+				s.Binds = append(s.Binds, config.Bind{Path: filepath.Dir(path)})
+			}
 		}
 	}
 	if !s.EnvOnly && !s.NoBus && !s.PrivateRun && (s.TZName != "" || s.Hostname != "") {
