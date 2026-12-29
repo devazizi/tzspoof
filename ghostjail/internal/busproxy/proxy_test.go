@@ -140,3 +140,26 @@ func TestFramePreservesFDs(t *testing.T) {
 		t.Fatalf("FD unusable: %q, %v", buf, err)
 	}
 }
+
+// A bogus array length once made the decoder allocate about 100 GB, which is a
+// fatal error in Go: 88 bytes from the jail ended the host-side process.
+func TestHugeArrayLengthIsRejected(t *testing.T) {
+	m := call(uint32(0xfffffff0), uint32(0))
+	raw := encode(t, m, binary.LittleEndian)
+	if !bytes.Contains(raw, []byte("\x02uu\x00")) {
+		t.Fatal("fixture signature not found")
+	}
+	// Same body, but declared as one array of structs.
+	m.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.ParseSignatureMust("a(y)"))
+	m.Body = []any{[]struct{ B byte }{}}
+	raw = encode(t, m, binary.LittleEndian)
+	body := []byte{0xf0, 0xff, 0xff, 0xff, 0, 0, 0, 0}
+	raw = append(raw[:len(raw)-int(binary.LittleEndian.Uint32(raw[4:8]))], body...)
+	binary.LittleEndian.PutUint32(raw[4:8], uint32(len(body)))
+	if _, err := dbus.DecodeMessage(bytes.NewReader(raw)); err == nil {
+		t.Fatal("decoded an array longer than its message")
+	}
+	if _, err := scrubFrame(raw, []string{"host"}, "box"); err == nil {
+		t.Fatal("scrubbed an array longer than its message")
+	}
+}
