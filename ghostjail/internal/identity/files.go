@@ -39,6 +39,8 @@ func Hosts(name string) string {
 }
 
 // ScrubText replaces complete hostname words without modifying longer names.
+// Path components stay as they are, because a changed path no longer resolves:
+// with hostname "alice", /home/alice is kept but ipp://alice/printers is not.
 func ScrubText(text string, names []string, replacement string) string {
 	word := func(c byte) bool {
 		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
@@ -46,7 +48,8 @@ func ScrubText(text string, names []string, replacement string) string {
 	var out strings.Builder
 	for off := 0; off < len(text); {
 		matched := 0
-		if off == 0 || !word(text[off-1]) {
+		inPath := off > 0 && text[off-1] == '/' && (off == 1 || text[off-2] != '/')
+		if off == 0 || !word(text[off-1]) && !inPath {
 			for _, name := range names {
 				name = strings.TrimSpace(name)
 				end := off + len(name)

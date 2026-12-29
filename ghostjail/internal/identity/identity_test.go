@@ -82,6 +82,10 @@ func TestScrubText(t *testing.T) {
 	if want := "box box.example.org host-longer myhost host_name"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
+	got = ScrubText("/home/host/x /host ipp://host/printers user@host:/srv/host", []string{"host"}, "box")
+	if want := "/home/host/x /host ipp://box/printers user@box:/srv/host"; got != want {
+		t.Fatalf("paths: got %q, want %q", got, want)
+	}
 }
 
 func TestClockConfig(t *testing.T) {
