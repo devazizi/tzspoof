@@ -259,3 +259,25 @@ func mountTmpfs(dir, mode string) error {
 	}
 	return nil
 }
+
+// mountSysfs replaces /sys, which lists the network interfaces and MAC
+// addresses of the namespace it was mounted from, with one for this session.
+// Of the filesystems below it only the cgroup tree is kept: language runtimes
+// read their CPU and memory limits there.
+func mountSysfs() error {
+	const cgroup = "/sys/fs/cgroup"
+	fd, cgroupErr := unix.OpenTree(unix.AT_FDCWD, cgroup, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_RECURSIVE)
+	if cgroupErr == nil {
+		defer unix.Close(fd)
+	}
+	if err := unix.Mount("sysfs", "/sys", "sysfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		return fmt.Errorf("mount sysfs: %w", err)
+	}
+	if cgroupErr != nil {
+		return nil // no cgroup tree to keep
+	}
+	if err := unix.MoveMount(fd, "", unix.AT_FDCWD, cgroup, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+		return fmt.Errorf("keep %s: %w", cgroup, err)
+	}
+	return nil
+}

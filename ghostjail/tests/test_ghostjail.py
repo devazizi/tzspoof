@@ -865,6 +865,16 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(res.stdout.split()[:1], ["lo"])
         self.assertTrue(res.stdout.strip().endswith("000"), res.stdout)
 
+    def test_sys_lists_only_the_jails_interfaces(self):
+        show = "sh -c 'cd /sys/class/net; echo */; ls /sys/fs/cgroup | wc -l'"
+        cgroup = lines(sandbox("ls /sys/fs/cgroup | wc -l"))[0]
+        for args, want in (("-n none", "lo/"), ("-x reject://", "eth0/ lo/"),
+                           ("-n none --allow-mounts -- $G -q -x reject://", "eth0/ lo/")):
+            with self.subTest(args=args):
+                r = sandbox(f"$G -q {args} -- {show}")
+                self.assertEqual((lines(r), r.stderr), ([want, cgroup], ""))
+        self.assertIn("test0", lines(sandbox("$G -q -n host -- ls /sys/class/net /proc/sys/net/ipv4/conf")))
+
     def test_direct_upstream_and_log(self):
         with _Server() as s, tempfile.TemporaryDirectory() as d:
             log = Path(d) / "conn.log"

@@ -159,8 +159,8 @@ Two exceptions stay reachable: the system bus, and the user databases of
 
 `/etc/nsswitch.conf` lists only `files`, `myhostname` and `dns` for hosts in
 these sessions, so name lookups use the jail's own resolver. The system bus
-stays available through the filtering proxy, which refuses
-`org.freedesktop.resolve1`. `--no-bus` removes that filter.
+stays available through the filtering proxy, which refuses `systemd-resolved`,
+`systemd-networkd` and NetworkManager. `--no-bus` removes that filter.
 
 ### Faster DNS with UDP port 53
 
@@ -297,6 +297,10 @@ signal your other processes.
   the destination was reached.
 - Only the name of `eth0` looks like a network card. `ip link` still shows a
   tun device without a MAC address, with the address 198.18.0.1 and MTU 65520.
+- With `--net none` and `--net proxy`, the host's network cards and their MAC
+  addresses are hidden in `/sys`, `/run/udev`, `/run/NetworkManager` and on the
+  system bus. Of the filesystems below `/sys`, only `/sys/fs/cgroup` is kept.
+  Other hardware details, such as disks and the mainboard, stay visible.
 - DNS answers include AAAA records but the jail has no IPv6 route; programs
   fall back to IPv4.
 - `--hide` and `--tmp-home` mask paths, but an already open file descriptor

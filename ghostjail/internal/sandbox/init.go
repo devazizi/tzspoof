@@ -174,6 +174,11 @@ func build(s *config.Session) (int, error) {
 			return -1, fmt.Errorf("mount private /proc: %w (containers restrict this; --host-pid shares the outer process list instead)", err)
 		}
 	}
+	if s.Net != config.NetHost {
+		if err := mountSysfs(); err != nil {
+			warn(s, "host network interfaces stay visible in /sys: %v", err)
+		}
+	}
 	if s.PrivateTmp {
 		// /dev/shm is shared memory with host processes: an IPC channel.
 		for _, d := range []string{"/tmp", "/var/tmp", "/dev/shm"} {

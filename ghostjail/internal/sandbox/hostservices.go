@@ -85,14 +85,18 @@ func findSockets(dir string) []string {
 	return paths
 }
 
-// hostServicePaths lists daemons that act from the host network.
+// hostServicePaths lists daemons that act from the host network or describe it.
 func hostServicePaths(getenv func(string) string) []string {
 	paths := []string{
 		// Resolvers: nss-resolve, nscd and mDNS clients.
 		"/run/systemd/resolve", "/run/nscd", "/run/avahi-daemon",
 		// Container and VM managers.
 		"/run/docker.sock", "/run/containerd", "/run/podman", "/run/crio", "/run/libvirt",
+		// Descriptions of the host's network cards, with their MAC addresses.
+		"/run/NetworkManager",
 	}
+	cards, _ := filepath.Glob("/run/udev/data/n[0-9]*")
+	paths = append(paths, cards...)
 	// Non-default locations, e.g. unix:path=/tmp/dbus-X,guid=... or unix:///path.
 	for _, key := range []string{"DBUS_SESSION_BUS_ADDRESS", "DOCKER_HOST"} {
 		for _, addr := range strings.Split(getenv(key), ";") {

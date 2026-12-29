@@ -27,12 +27,19 @@ const (
 	SystemSocket = "/run/dbus/system_bus_socket"
 	timedate     = "org.freedesktop.timedate1"
 	timedatePath = "/org/freedesktop/timedate1"
-	resolver     = "org.freedesktop.resolve1"
 	owner        = ":1.4242424"
 	driver       = "org.freedesktop.DBus"
 	properties   = driver + ".Properties"
 	maxMessage   = 128 << 20
 )
+
+// networkServices act on the host network or describe it: resolved would look
+// names up there, and the others report the host's interfaces and MAC addresses.
+var networkServices = map[string]bool{
+	"org.freedesktop.resolve1":       true,
+	"org.freedesktop.NetworkManager": true,
+	"org.freedesktop.network1":       true,
+}
 
 // Proxy belongs to one command session; Close closes all peers and removes
 // the private socket directory. The listener stays in the host network namespace.
@@ -41,7 +48,7 @@ type Proxy struct {
 	Names          []string
 	zone, hostname string
 	machineID      string
-	denyResolver   bool // the resolver daemon would look names up from the host network
+	isolatedNet    bool // refuse networkServices
 	listener       *net.UnixListener
 	mu             sync.Mutex
 	peers          map[*net.UnixConn]bool
@@ -52,7 +59,7 @@ type Proxy struct {
 
 // New creates a private proxy socket. Missing system buses are optional;
 // other setup errors are returned so callers can report degraded spoofing.
-func New(zone, hostname, machineID string, denyResolver bool) (*Proxy, error) {
+func New(zone, hostname, machineID string, isolatedNet bool) (*Proxy, error) {
 	if _, err := os.Stat(SystemSocket); err != nil {
 		return nil, err
 	}
@@ -60,7 +67,7 @@ func New(zone, hostname, machineID string, denyResolver bool) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{Path: filepath.Join(dir, "bus"), zone: zone, hostname: hostname, machineID: machineID, denyResolver: denyResolver, peers: make(map[*net.UnixConn]bool)}
+	p := &Proxy{Path: filepath.Join(dir, "bus"), zone: zone, hostname: hostname, machineID: machineID, isolatedNet: isolatedNet, peers: make(map[*net.UnixConn]bool)}
 	if hostname != "" {
 		p.Names = Hostnames()
 	}
@@ -390,9 +397,9 @@ func (p *Proxy) reply(m *dbus.Message) (*dbus.Message, bool) {
 		return ""
 	}
 	switch {
-	case p.denyResolver && (dest == resolver || dest == driver && arg(0) == resolver):
+	case p.isolatedNet && (networkServices[dest] || dest == driver && networkServices[arg(0)]):
 		sender = driver
-		errName, errText = "AccessDenied", "Access denied: the host resolver is not available in this session"
+		errName, errText = "AccessDenied", "Access denied: host network services are not available in this session"
 	case p.zone == "":
 		return nil, false
 	case dest == driver && arg(0) == timedate:
