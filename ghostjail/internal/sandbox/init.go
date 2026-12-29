@@ -9,9 +9,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/unix"
 
@@ -22,8 +25,11 @@ import (
 // InitArg is argv[1] that selects the in-jail init mode.
 const InitArg = "__ghostjail_init"
 
-// ctlFD is the control socket passed by the parent via ExtraFiles.
-const ctlFD = 3
+// Descriptors passed by the parent via ExtraFiles.
+const (
+	ctlFD     = 3 // control socket
+	sessionFD = 4 // memfd with the JSON session; a socket message would limit its size
+)
 
 // ExitSetupFailed is returned when the jail could not be built.
 const ExitSetupFailed = 125
@@ -34,6 +40,9 @@ const (
 	MsgNoTun = "notun" // child -> parent, no network engine needed
 	MsgGo    = "go"    // parent -> child, network engine ready
 )
+
+// With a private PID namespace the socket stays open after MsgGo: each further
+// message is one byte, a signal number for the command.
 
 // Init never returns: it execs the command or exits.
 func Init() {
@@ -48,15 +57,13 @@ func Init() {
 	}
 	conn := ctl.(*net.UnixConn)
 
-	buf := make([]byte, 1<<20)
-	n, err := conn.Read(buf)
-	if err != nil {
-		fatal(fmt.Errorf("read session: %w", err))
-	}
+	unix.CloseOnExec(sessionFD)
+	sessionFile := os.NewFile(sessionFD, "ghostjail-session")
 	var s config.Session
-	if err := json.Unmarshal(buf[:n], &s); err != nil {
+	if err := json.NewDecoder(sessionFile).Decode(&s); err != nil {
 		fatal(fmt.Errorf("decode session: %w", err))
 	}
+	sessionFile.Close()
 
 	tunFD := -1
 	if !s.EnvOnly {
@@ -75,12 +82,11 @@ func Init() {
 	if err != nil {
 		fatal(fmt.Errorf("handshake: %w", err))
 	}
+	buf := make([]byte, 16)
 	if n, err := conn.Read(buf); err != nil || string(buf[:n]) != MsgGo {
 		fatal(errors.New("host side did not start the network engine"))
 	}
-	conn.Close()
-
-	execCommand(&s)
+	runCommand(&s, conn)
 }
 
 func fatal(err error) {
@@ -97,6 +103,9 @@ func warn(s *config.Session, format string, args ...any) {
 // build applies every mount/UTS/network change. Returns the tun fd (or -1).
 func build(s *config.Session) (int, error) {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		if errors.Is(err, unix.EPERM) {
+			err = fmt.Errorf("%w (an outer sandbox forbids mounts; start an outer ghostjail with --allow-mounts)", err)
+		}
 		return -1, fmt.Errorf("make / private: %w", err)
 	}
 	sc, err := newScratch()
@@ -121,7 +130,7 @@ func build(s *config.Session) (int, error) {
 		}
 	}
 	if s.BusSocket != "" {
-		if err := mountOver(unix.AT_FDCWD, s.BusSocket, false, "/run/dbus/system_bus_socket"); err != nil {
+		if err := mountOver(unix.AT_FDCWD, s.BusSocket, false, systemBus); err != nil {
 			return -1, fmt.Errorf("mount system bus proxy: %w", err)
 		}
 	}
@@ -161,6 +170,16 @@ func build(s *config.Session) (int, error) {
 	}()
 	cwd, _ := unix.Getwd()
 
+	if s.PrivatePID {
+		if err := unix.Mount("proc", "/proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+			return -1, fmt.Errorf("mount private /proc: %w (containers restrict this; --host-pid shares the outer process list instead)", err)
+		}
+	}
+	if s.Net != config.NetHost {
+		if err := mountSysfs(); err != nil {
+			warn(s, "host network interfaces stay visible in /sys: %v", err)
+		}
+	}
 	if s.PrivateTmp {
 		// /dev/shm is shared memory with host processes: an IPC channel.
 		for _, d := range []string{"/tmp", "/var/tmp", "/dev/shm"} {
@@ -198,8 +217,8 @@ func build(s *config.Session) (int, error) {
 			return -1, err
 		}
 	}
-	for i, p := range s.Hide {
-		if err := hidePath(sc, i, p); err != nil {
+	for _, p := range s.Hide {
+		if err := hidePath(sc, p); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				warn(s, "--hide %s: path does not exist", p)
 				continue
@@ -207,8 +226,18 @@ func build(s *config.Session) (int, error) {
 			return -1, err
 		}
 	}
+	if s.Net != config.NetHost {
+		if err := hideHostServices(sc); err != nil {
+			return -1, err
+		}
+	}
 	if err := attachBinds(binds); err != nil {
 		return -1, err
+	}
+	if s.Net != config.NetHost {
+		if err := hideHostSockets(sc, s); err != nil {
+			return -1, err
+		}
 	}
 
 	// The working directory still references the pre-mount tree; a masked
@@ -303,19 +332,21 @@ func applyHostname(s *config.Session, sc *scratch) error {
 }
 
 // hidePath masks a directory with an empty tmpfs or a file with an empty file.
-func hidePath(sc *scratch, i int, p string) error {
-	st, err := os.Lstat(p)
+// For a symlink that is its target: masking only the link would leave the
+// contents readable at their real path.
+func hidePath(sc *scratch, p string) error {
+	target, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return fmt.Errorf("--hide %s: %w", p, err)
+		return fmt.Errorf("hide %s: %w", p, err)
+	}
+	st, err := os.Lstat(target)
+	if err != nil {
+		return fmt.Errorf("hide %s: %w", p, err)
 	}
 	if st.IsDir() {
-		return mountTmpfs(p, "0700")
+		return mountTmpfs(target, "0700")
 	}
-	name := fmt.Sprintf("hidden-%d", i)
-	if err := sc.WriteFile(name, "", 0o400); err != nil {
-		return err
-	}
-	return mountOver(sc.fd, name, false, p)
+	return mountOver(sc.fd, maskFile, false, target)
 }
 
 // proxyEnv are variables that would point programs at a host-loopback
@@ -372,7 +403,7 @@ func buildEnv(s *config.Session) []string {
 	}
 	preload := s.PreloadPath
 	if !s.CleanEnv {
-		if cur := os.Getenv("LD_PRELOAD"); cur != "" && !strings.Contains(cur, s.PreloadPath) {
+		if cur := os.Getenv("LD_PRELOAD"); cur != "" && (s.PreloadPath == "" || !strings.Contains(cur, s.PreloadPath)) {
 			preload = strings.Trim(preload+":"+cur, ":")
 		}
 	}
@@ -386,7 +417,7 @@ func buildEnv(s *config.Session) []string {
 		if drop[k] || strings.HasPrefix(k, "GHOSTJAIL") || strings.HasPrefix(k, "TZSPOOF") {
 			continue
 		}
-		if s.CleanEnv && !cleanEnvKeep[k] && !strings.HasPrefix(k, "LC_") {
+		if s.CleanEnv && !cleanEnvKeep[k] && !strings.HasPrefix(k, "LC_") && !slices.Contains(s.KeepEnv, k) {
 			continue
 		}
 		if _, overridden := set[k]; overridden {
@@ -403,7 +434,20 @@ func buildEnv(s *config.Session) []string {
 // dropCapabilities clears the ambient and inheritable sets on this (the
 // exec'ing) thread, so the command starts with no capabilities at all:
 // execve as a non-zero uid then yields empty permitted/effective sets.
+// For uid 0 execve grants the whole bounding set instead, so that is emptied
+// too; otherwise root could unmount the masks again.
 func dropCapabilities() error {
+	if os.Getuid() == 0 {
+		for c := uintptr(0); ; c++ {
+			err := unix.Prctl(unix.PR_CAPBSET_DROP, c, 0, 0, 0)
+			if err == unix.EINVAL && c > 0 {
+				break // past the kernel's last capability
+			}
+			if err != nil {
+				return fmt.Errorf("drop bounding capability %d: %w", c, err)
+			}
+		}
+	}
 	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
 		return fmt.Errorf("clear ambient capabilities: %w", err)
 	}
@@ -419,12 +463,17 @@ func dropCapabilities() error {
 	return nil
 }
 
-func execCommand(s *config.Session) {
+// runCommand replaces this process with the command, or supervises it when the
+// session has its own PID namespace. It never returns.
+func runCommand(s *config.Session, conn *net.UnixConn) {
 	argv := s.Command
 	path, err := exec.LookPath(argv[0])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "ghostjail: %v\n", err)
-		os.Exit(127)
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			os.Exit(127)
+		}
+		os.Exit(126)
 	}
 	env := buildEnv(s)
 
@@ -439,7 +488,63 @@ func execCommand(s *config.Session) {
 			fatal(err)
 		}
 	}
-	err = syscall.Exec(path, argv, env)
+	if s.Net != config.NetHost {
+		if err := restrictSockets(s); err != nil {
+			fatal(err)
+		}
+	}
+	if s.PrivatePID {
+		err = supervise(conn, path, argv, env)
+	} else {
+		conn.Close()
+		err = syscall.Exec(path, argv, env)
+	}
 	fmt.Fprintf(os.Stderr, "ghostjail: exec %s: %v\n", path, err)
 	os.Exit(126)
+}
+
+// supervise runs the command as a child of this process, PID 1 of the session.
+// The command cannot be PID 1 itself: the kernel discards signals that PID 1
+// does not handle. When this process exits, the kernel kills everything left
+// in the namespace. Returns only if the command could not be started.
+func supervise(conn *net.UnixConn, path string, argv, env []string) error {
+	// Caught but not relayed: the terminal signals the command directly, and
+	// the parent sends everything else over the control socket.
+	CatchSignals()
+	pid, err := syscall.ForkExec(path, argv, &syscall.ProcAttr{Env: env, Files: []uintptr{0, 1, 2}})
+	if err != nil {
+		return err
+	}
+	// The command is running without capabilities; this process needs none
+	// either. Not being dumpable keeps the command from tracing it.
+	hdr := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var none [2]unix.CapUserData
+	if _, _, errno := syscall.AllThreadsSyscall(unix.SYS_CAPSET, uintptr(unsafe.Pointer(&hdr)), uintptr(unsafe.Pointer(&none[0])), 0); errno != 0 {
+		fatal(fmt.Errorf("drop init capabilities: %w", errno))
+	}
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		fatal(fmt.Errorf("protect init process: %w", err))
+	}
+
+	go func() {
+		msg := make([]byte, 1)
+		for {
+			if n, err := conn.Read(msg); err != nil || n == 0 {
+				os.Exit(128 + int(unix.SIGKILL)) // the host side died, and the network with it
+			}
+			_ = unix.Kill(pid, syscall.Signal(msg[0]))
+		}
+	}()
+	for {
+		var status unix.WaitStatus
+		switch reaped, err := unix.Wait4(-1, &status, 0, nil); {
+		case err == unix.EINTR:
+		case err != nil:
+			fatal(fmt.Errorf("wait for command: %w", err))
+		case reaped == pid && status.Signaled():
+			os.Exit(128 + int(status.Signal()))
+		case reaped == pid && status.Exited():
+			os.Exit(status.ExitStatus())
+		}
+	}
 }

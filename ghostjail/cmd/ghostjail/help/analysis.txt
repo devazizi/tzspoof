@@ -1,0 +1,32 @@
+--analysis is a preset for programs that you do not trust. It means:
+
+  --net none             no network, unless you give --net or --proxy
+  --tmp-home             empty home directory
+  --private-tmp          empty /tmp, /var/tmp and /dev/shm
+  --private-run          empty /run
+  --machine-id random    another machine-id
+  --clean-env            only basic environment variables, such as PATH and HOME
+  --no-preload           no ghostjail library in the program
+
+EXAMPLES
+  # Run it offline. ./sample is visible, results go to ./out
+  mkdir -p out
+  {cmd} --analysis --ro ./sample --rw ./out -- ./sample/run
+
+  # See what it wants to connect to, without letting it
+  {cmd} --analysis -x reject:// -l net.log --ro ./sample -- ./sample/run
+  jq -r .msg net.log
+
+  # Give it real internet access through the proxy, logged
+  {cmd} --analysis -x socks5://127.0.0.1:2080 -l net.log --ro ./sample -- ./sample/run
+
+  # Look like another computer
+  {cmd} --analysis -t berlin -H desktop-7 --ro ./sample -- ./sample/run
+
+  # Record its system calls
+  {cmd} --analysis --ro ./sample --rw ./out -- strace -f -o ./out/trace ./sample/run
+
+LIMITS
+  The program uses the same kernel as your system, as in a container. System
+  calls are not filtered, and the models of your disks and mainboard are
+  visible. Run real malware in a virtual machine.

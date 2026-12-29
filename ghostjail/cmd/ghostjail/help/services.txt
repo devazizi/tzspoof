@@ -1,0 +1,41 @@
+Programs talk to your desktop, SSH agent, Docker and so on through sockets.
+Sessions with --net none or proxy cannot use those of the host, because such a
+service could connect to the internet for them, without the proxy.
+
+--allow NAME gives one service back:
+
+  ssh-agent     SSH keys of your running agent
+  gpg-agent     GnuPG keys, signing commits
+  wayland       windows of Wayland programs
+  x11           windows of X11 programs
+  audio         sound through PipeWire or PulseAudio
+  session-bus   keyring, notifications, portals
+
+EXAMPLES
+  # SSH keys for git
+  {cmd} -x socks5://127.0.0.1:2080 --allow ssh-agent -- git push
+
+  # A desktop program with sound
+  {cmd} -x socks5://127.0.0.1:2080 --allow wayland,x11,audio -- firefox
+
+  # A program that needs the keyring
+  {cmd} -x socks5://127.0.0.1:2080 --allow session-bus -- gh auth status
+
+  # Any other socket, by path
+  {cmd} -x socks5://127.0.0.1:2080 --rw /run/docker.sock -- docker ps
+
+  # Which services does this session block?
+  {cmd} doctor -n none
+
+ONLY FOR PROGRAMS YOU TRUST
+  Some services are a way around the proxy:
+  - session-bus: can ask systemd to start a program outside the session
+  - docker.sock: can start containers with their own network
+  - x11: can read your keyboard and type into your other windows
+
+PROGRAMS WITH THEIR OWN SANDBOX
+  Flatpak, bwrap and ghostjail itself mount filesystems, which a session does
+  not permit. --allow-mounts permits it, but sockets that the host creates
+  during the session are then reachable:
+
+  {cmd} -x socks5://127.0.0.1:2080 --allow-mounts -- flatpak run org.example.App

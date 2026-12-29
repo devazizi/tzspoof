@@ -49,6 +49,28 @@ func TestTimedateReplies(t *testing.T) {
 	}
 }
 
+func TestHostNetworkServicesAreDenied(t *testing.T) {
+	for _, service := range []string{"org.freedesktop.resolve1", "org.freedesktop.NetworkManager"} {
+		m := call("example.org")
+		m.Headers[dbus.FieldDestination] = dbus.MakeVariant(service)
+		if _, ok := (&Proxy{}).reply(m); ok {
+			t.Fatalf("%s blocked in a session that shares the host network", service)
+		}
+		p := &Proxy{isolatedNet: true}
+		if r, ok := p.reply(m); !ok || text(r, dbus.FieldErrorName) != driver+".Error.AccessDenied" {
+			t.Fatalf("%s call was relayed: %+v", service, r)
+		}
+		lookup := call(service)
+		lookup.Headers[dbus.FieldDestination] = dbus.MakeVariant(driver)
+		if r, ok := p.reply(lookup); !ok || r.Type != dbus.TypeError {
+			t.Fatalf("%s owner lookup was relayed: %+v", service, r)
+		}
+		if _, ok := p.reply(call(timedate, "Timezone")); ok {
+			t.Fatal("timedate intercepted without a spoofed zone")
+		}
+	}
+}
+
 func TestScrubPreservesNestedVariantWireTypes(t *testing.T) {
 	// NetworkManager returns nested maps, struct arrays, and empty arrays in variants.
 	type address struct {
@@ -138,5 +160,28 @@ func TestFramePreservesFDs(t *testing.T) {
 	buf := make([]byte, 7)
 	if n, err := unix.Pread(fds[0], buf, 0); err != nil || n != 7 || string(buf) != "fixture" {
 		t.Fatalf("FD unusable: %q, %v", buf, err)
+	}
+}
+
+// A bogus array length once made the decoder allocate about 100 GB, which is a
+// fatal error in Go: 88 bytes from the jail ended the host-side process.
+func TestHugeArrayLengthIsRejected(t *testing.T) {
+	m := call(uint32(0xfffffff0), uint32(0))
+	raw := encode(t, m, binary.LittleEndian)
+	if !bytes.Contains(raw, []byte("\x02uu\x00")) {
+		t.Fatal("fixture signature not found")
+	}
+	// Same body, but declared as one array of structs.
+	m.Headers[dbus.FieldSignature] = dbus.MakeVariant(dbus.ParseSignatureMust("a(y)"))
+	m.Body = []any{[]struct{ B byte }{}}
+	raw = encode(t, m, binary.LittleEndian)
+	body := []byte{0xf0, 0xff, 0xff, 0xff, 0, 0, 0, 0}
+	raw = append(raw[:len(raw)-int(binary.LittleEndian.Uint32(raw[4:8]))], body...)
+	binary.LittleEndian.PutUint32(raw[4:8], uint32(len(body)))
+	if _, err := dbus.DecodeMessage(bytes.NewReader(raw)); err == nil {
+		t.Fatal("decoded an array longer than its message")
+	}
+	if _, err := scrubFrame(raw, []string{"host"}, "box"); err == nil {
+		t.Fatal("scrubbed an array longer than its message")
 	}
 }

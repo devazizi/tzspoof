@@ -39,11 +39,17 @@ bin/tzspoof -c
 # Timezone, hostname and proxy-only networking in one session:
 bin/ghostjail -t london -H box-01 -x socks5://127.0.0.1:2080 --direct private
 
+# The same options from ~/.config/ghostjail/work.conf, and a check of that session:
+bin/ghostjail -p work
+bin/ghostjail doctor -p work
+
 # Offline session with private home, /tmp and /run:
 bin/ghostjail --analysis -t ny -H desktop-7 -- /usr/bin/env
 ```
 
-See [the full CLI and operational guide](ghostjail/README.md).
+`bin/ghostjail --help` lists all options, and `bin/ghostjail help examples` shows
+commands for common tasks. See also
+[the full CLI and operational guide](ghostjail/README.md).
 
 ## Behavior and migration
 
@@ -74,9 +80,12 @@ the shared Go implementation under `ghostjail/`. The retained C source is
 
 ## Limits
 
-This shares the host kernel and is not a VM. Process and IPC namespaces and
-seccomp filtering are not implemented. Network namespaces do not isolate Unix
-sockets; use `--private-run`/`--analysis` when host sockets must be hidden.
+This shares the host kernel and is not a VM. IPC namespaces and seccomp
+filtering are not implemented. Sessions without host networking and `--analysis`
+have their own PID namespace; plain `tzspoof`/`--net host` sessions share the
+host's process list. Network namespaces do not isolate Unix sockets: `--net
+none`/`proxy` block them separately, completely only on kernels with Landlock
+ABI 9, and `--net host` leaves them reachable unless `--private-run` hides `/run`.
 System-bus clients that discover the real timedated unique name through other
 means can bypass its well-known-name filter. RTC device files and network
 identity (DHCP, mDNS, IP reverse DNS) are not rewritten.

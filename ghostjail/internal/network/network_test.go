@@ -140,16 +140,9 @@ func TestResolverUDPAndTCPFraming(t *testing.T) {
 	_, res := newDoHServer(t)
 	q := query(t, "a.test.")
 
-	pc := res.packetConn(&M.Metadata{DstIP: netip.MustParseAddr("198.18.0.2"), DstPort: 53})
-	defer pc.Close()
-	if _, err := pc.WriteTo(q, nil); err != nil {
-		t.Fatal(err)
-	}
-	_ = pc.SetReadDeadline(time.Now().Add(10 * time.Second))
-	buf := make([]byte, 512)
-	n, from, err := pc.ReadFrom(buf)
-	if err != nil || from.String() != "198.18.0.2:53" || buf[2]&0x80 == 0 || n != len(q) {
-		t.Fatalf("UDP: n=%d from=%v err=%v", n, from, err)
+	reply := udpLookup(t, udpClient(t, res), q)
+	if reply[2]&0x80 == 0 || len(reply) != len(q) {
+		t.Fatalf("UDP reply: %x", reply)
 	}
 
 	c := res.tcpConn()
@@ -169,14 +162,28 @@ func TestResolverUDPAndTCPFraming(t *testing.T) {
 	}
 }
 
-func TestPacketConnDeadline(t *testing.T) {
-	_, res := newDoHServer(t)
-	pc := res.packetConn(&M.Metadata{DstIP: netip.MustParseAddr("198.18.0.2"), DstPort: 53})
-	defer pc.Close()
-	_ = pc.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-	if _, _, err := pc.ReadFrom(make([]byte, 10)); err == nil {
-		t.Fatal("ReadFrom without a query returned no error")
+// udpClient returns the jail's end of a socket served by res. A pipe keeps
+// message boundaries here, because every read buffer fits a whole message.
+func udpClient(t *testing.T, res *Resolver) net.Conn {
+	t.Helper()
+	jail, host := net.Pipe()
+	t.Cleanup(func() { jail.Close() })
+	go res.serveUDP(host)
+	return jail
+}
+
+func udpLookup(t *testing.T, c net.Conn, q []byte) []byte {
+	t.Helper()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.Write(q); err != nil {
+		t.Fatal(err)
 	}
+	buf := make([]byte, maxDNSResponse)
+	n, err := c.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf[:n]
 }
 
 func TestResolverReservesFallbackBudget(t *testing.T) {
@@ -268,16 +275,5 @@ func TestResolverFailureReturnsSERVFAIL(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(reply)
-	pc := res.packetConn(&M.Metadata{DstIP: netip.MustParseAddr("198.18.0.2"), DstPort: 53})
-	defer pc.Close()
-	pc.SetReadDeadline(time.Now().Add(time.Second))
-	if _, err := pc.WriteTo(q, nil); err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 512)
-	n, _, err := pc.ReadFrom(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	check(buf[:n])
+	check(udpLookup(t, udpClient(t, res), q))
 }

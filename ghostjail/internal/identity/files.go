@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -39,6 +40,8 @@ func Hosts(name string) string {
 }
 
 // ScrubText replaces complete hostname words without modifying longer names.
+// Path components stay as they are, because a changed path no longer resolves:
+// with hostname "alice", /home/alice is kept but ipp://alice/printers is not.
 func ScrubText(text string, names []string, replacement string) string {
 	word := func(c byte) bool {
 		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
@@ -46,7 +49,8 @@ func ScrubText(text string, names []string, replacement string) string {
 	var out strings.Builder
 	for off := 0; off < len(text); {
 		matched := 0
-		if off == 0 || !word(text[off-1]) {
+		inPath := off > 0 && text[off-1] == '/' && (off == 1 || text[off-2] != '/')
+		if off == 0 || !word(text[off-1]) && !inPath {
 			for _, name := range names {
 				name = strings.TrimSpace(name)
 				end := off + len(name)
@@ -107,6 +111,30 @@ func NsswitchFilesFirst(orig string) string {
 		lines[i] = strings.Join(out, " ")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// IsolatedNsswitch limits host lookups to modules that answer from inside the
+// network namespace. Others ("resolve", "mdns*", "mymachines", "wins", ...) ask
+// host daemons over Unix sockets, so their lookups would bypass the proxy.
+func IsolatedNsswitch(orig string) string {
+	lines := strings.Split(strings.TrimRight(orig, "\n"), "\n")
+	found := false
+	for i, line := range lines {
+		modules, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "hosts:")
+		if !ok {
+			continue
+		}
+		found = true
+		modules, _, _ = strings.Cut(modules, "#")
+		lines[i] = "hosts: files dns"
+		if slices.Contains(strings.Fields(modules), "myhostname") { // answers in-process
+			lines[i] = "hosts: files myhostname dns"
+		}
+	}
+	if !found {
+		lines = append(lines, "hosts: files dns")
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // RandomMachineID returns a systemd-style machine-id (32 lowercase hex).

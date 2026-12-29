@@ -1,0 +1,53 @@
+MODES
+  -n host     The session uses the host's network. This is the default. There is
+              no protection: programs can connect to anything.
+  -n none     Only a private loopback. Nothing can get out.
+  -n proxy    The session has one network card, eth0, and everything sent to it
+              goes to the proxy. "-x URL" selects this mode by itself.
+
+  With none and proxy the session also cannot see host processes, the real
+  network cards or host sockets (see "{cmd} help services").
+
+PROXY URLS
+  socks5://127.0.0.1:2080         SOCKS5; add user:password@ before the host
+  socks5:///path/to/socket        SOCKS5 on a Unix socket
+  http://proxy.example.com:3128   HTTP proxy with CONNECT; carries no UDP
+  socks4://127.0.0.1:1080         SOCKS4; carries no UDP
+  ss://method:password@host:8388  Shadowsocks
+  direct://                       no proxy: your real address, but logged
+  reject://                       refuse every connection
+
+  Write special characters in a password as %XX: @ is %40, : is %3A, / is %2F
+  and # is %23.
+
+KILL SWITCH
+  There is nothing to switch on. The proxy is the only way out, so if it stops,
+  connections fail instead of using your real address. Only --direct makes
+  exceptions.
+
+EXAMPLES
+  # Everything through the proxy
+  {cmd} -x socks5://127.0.0.1:2080
+
+  # Private networks directly, for example the office or a VPN
+  {cmd} -x socks5://127.0.0.1:2080 --direct private
+
+  # Only two networks directly
+  {cmd} -x socks5://127.0.0.1:2080 --direct 10.20.0.0/16 --direct 192.0.2.7/32
+
+  # Without a proxy, but with a log of all connections
+  {cmd} -x direct:// -l net.log
+
+THE LOG
+  --log writes one JSON object per line. New files are readable only by you.
+
+  jq -r .msg net.log                                      only the text
+  jq -r 'select(.level != "info") | .msg' net.log         only failures
+
+GOOD TO KNOW
+  - localhost is the session itself, not your computer. A server that runs on
+    the host is reachable through your LAN address with --direct, if it listens
+    there.
+  - There is no IPv6 route. Programs fall back to IPv4.
+  - Every failed connection looks like "connection refused". The log has the
+    reason.

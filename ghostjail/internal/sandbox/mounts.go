@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,9 @@ type scratch struct {
 	parentFD int
 	name     string
 }
+
+// maskFile is the empty scratch file that hidePath mounts over files.
+const maskFile = "mask"
 
 func newScratch() (*scratch, error) {
 	fs, err := unix.Fsopen("tmpfs", unix.FSOPEN_CLOEXEC)
@@ -52,7 +56,12 @@ func newScratch() (*scratch, error) {
 		_ = os.Remove(dir)
 		return nil, fmt.Errorf("attach scratch: %w", err)
 	}
-	return &scratch{fd: mnt, parentFD: parentFD, name: filepath.Base(dir)}, nil
+	sc := &scratch{fd: mnt, parentFD: parentFD, name: filepath.Base(dir)}
+	if err := sc.WriteFile(maskFile, "", 0o400); err != nil {
+		sc.Close()
+		return nil, err
+	}
+	return sc, nil
 }
 
 func (s *scratch) Close() {
@@ -106,14 +115,26 @@ func mountNetworkFiles(sc *scratch, s *config.Session) error {
 	if err := sc.WriteFile("etc/hosts", identity.Hosts(s.Hostname), 0o644); err != nil {
 		return err
 	}
+	generated := map[string]bool{"hosts": true}
 	if s.Net == config.NetProxy {
 		if err := sc.WriteFile("etc/resolv.conf", "nameserver "+config.TunDNSServer+"\n", 0o644); err != nil {
 			return err
 		}
+		generated["resolv.conf"] = true
+	}
+	if s.Net != config.NetHost {
+		orig, err := os.ReadFile("/etc/nsswitch.conf")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := sc.WriteFile("etc/nsswitch.conf", identity.IsolatedNsswitch(string(orig)), 0o644); err != nil {
+			return err
+		}
+		generated["nsswitch.conf"] = true
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == "hosts" || (name == "resolv.conf" && s.Net == config.NetProxy) {
+		if generated[name] {
 			continue
 		}
 		path := "etc/" + name
@@ -126,7 +147,16 @@ func mountNetworkFiles(sc *scratch, s *config.Session) error {
 			return err
 		}
 		target := fmt.Sprintf("/proc/self/fd/%d/%s", sc.fd, path)
-		if err := mountOver(int(etc.Fd()), name, true, target); err != nil {
+		err = mountOver(int(etc.Fd()), name, true, target)
+		if errors.Is(err, unix.ENOENT) {
+			// Removed since ReadDir, e.g. a package manager's temporary file.
+			flags := 0
+			if entry.IsDir() {
+				flags = unix.AT_REMOVEDIR
+			}
+			err = unix.Unlinkat(sc.fd, path, flags)
+		}
+		if err != nil {
 			return fmt.Errorf("preserve /etc/%s: %w", name, err)
 		}
 	}
@@ -226,6 +256,28 @@ func attachBinds(binds []clonedBind) error {
 func mountTmpfs(dir, mode string) error {
 	if err := unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, "mode="+mode); err != nil {
 		return fmt.Errorf("mount tmpfs on %s: %w", dir, err)
+	}
+	return nil
+}
+
+// mountSysfs replaces /sys, which lists the network interfaces and MAC
+// addresses of the namespace it was mounted from, with one for this session.
+// Of the filesystems below it only the cgroup tree is kept: language runtimes
+// read their CPU and memory limits there.
+func mountSysfs() error {
+	const cgroup = "/sys/fs/cgroup"
+	fd, cgroupErr := unix.OpenTree(unix.AT_FDCWD, cgroup, unix.OPEN_TREE_CLONE|unix.OPEN_TREE_CLOEXEC|unix.AT_RECURSIVE)
+	if cgroupErr == nil {
+		defer unix.Close(fd)
+	}
+	if err := unix.Mount("sysfs", "/sys", "sysfs", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		return fmt.Errorf("mount sysfs: %w", err)
+	}
+	if cgroupErr != nil {
+		return nil // no cgroup tree to keep
+	}
+	if err := unix.MoveMount(fd, "", unix.AT_FDCWD, cgroup, unix.MOVE_MOUNT_F_EMPTY_PATH); err != nil {
+		return fmt.Errorf("keep %s: %w", cgroup, err)
 	}
 	return nil
 }

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +28,289 @@ const (
 	dnsTimeout     = 10 * time.Second
 	udpDNSTimeout  = 2 * time.Second
 	maxDNSResponse = 65535
+	maxDNSCache    = 1024
+	maxDNSCacheTTL = 10 * time.Minute
+	dnsTypeSOA     = 6
+	dnsTypeOPT     = 41
+
+	maxDNSQuery    = 4096            // UDP queries from the jail
+	maxDNSInFlight = 256             // concurrent UDP queries from the jail
+	dnsIdleTimeout = 2 * time.Second // UDP client sockets without a pending query
 )
+
+type dnsCacheKey struct {
+	name     string
+	qtype    dnsmessage.Type
+	qclass   dnsmessage.Class
+	rd       bool
+	edns     bool // an OPT record may only answer a query that has one
+	dnssecOK bool
+}
+
+type dnsCacheEntry struct {
+	reply      []byte
+	via        string
+	storedAt   time.Time
+	expiresAt  time.Time
+	ttlOffsets []int
+}
+
+type dnsCache struct {
+	mu      sync.RWMutex
+	entries map[dnsCacheKey]dnsCacheEntry
+	pending map[dnsCacheKey]chan struct{} // closed when the first lookup of a key ends
+	now     func() time.Time
+}
+
+func newDNSCache() *dnsCache {
+	return &dnsCache{
+		entries: make(map[dnsCacheKey]dnsCacheEntry),
+		pending: make(map[dnsCacheKey]chan struct{}),
+		now:     time.Now,
+	}
+}
+
+// begin registers a lookup for key. It returns nil to the first caller, which
+// must call end, and a channel to wait on to everyone else.
+func (c *dnsCache) begin(key dnsCacheKey) <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if done, ok := c.pending[key]; ok {
+		return done
+	}
+	c.pending[key] = make(chan struct{})
+	return nil
+}
+
+func (c *dnsCache) end(key dnsCacheKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	close(c.pending[key])
+	delete(c.pending, key)
+}
+
+func (c *dnsCache) get(key dnsCacheKey, query []byte) ([]byte, string, bool) {
+	now := c.now()
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) || len(query) < 2 || len(entry.reply) < 2 {
+		return nil, "", false
+	}
+	elapsed := uint32(0)
+	if d := now.Sub(entry.storedAt); d > 0 {
+		elapsed = uint32(d / time.Second)
+	}
+	out := append([]byte(nil), entry.reply...)
+	out[0], out[1] = query[0], query[1]
+	for _, off := range entry.ttlOffsets {
+		ttl := binary.BigEndian.Uint32(out[off : off+4])
+		if ttl <= elapsed {
+			ttl = 0
+		} else {
+			ttl -= elapsed
+		}
+		binary.BigEndian.PutUint32(out[off:off+4], ttl)
+	}
+	return out, entry.via + " (cached)", true
+}
+
+func (c *dnsCache) put(key dnsCacheKey, reply []byte, via string) {
+	ttl, offsets, ok := parseCacheMeta(reply)
+	if !ok || ttl == 0 {
+		return
+	}
+	lifetime := time.Duration(ttl) * time.Second
+	if lifetime > maxDNSCacheTTL {
+		lifetime = maxDNSCacheTTL
+	}
+	now := c.now()
+	entry := dnsCacheEntry{
+		reply:      append([]byte(nil), reply...),
+		via:        via,
+		storedAt:   now,
+		expiresAt:  now.Add(lifetime),
+		ttlOffsets: offsets,
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= maxDNSCache {
+		for k, v := range c.entries {
+			if !now.Before(v.expiresAt) {
+				delete(c.entries, k)
+			}
+		}
+		if len(c.entries) >= maxDNSCache {
+			var oldestKey dnsCacheKey
+			var oldestExp time.Time
+			first := true
+			for k, v := range c.entries {
+				if first || v.expiresAt.Before(oldestExp) {
+					oldestKey, oldestExp, first = k, v.expiresAt, false
+				}
+			}
+			delete(c.entries, oldestKey)
+		}
+	}
+	c.entries[key] = entry
+}
+
+func parseCacheKey(query []byte) (dnsCacheKey, bool) {
+	var p dnsmessage.Parser
+	h, err := p.Start(query)
+	if err != nil || h.Response || h.OpCode != 0 || h.CheckingDisabled || h.Truncated {
+		return dnsCacheKey{}, false
+	}
+	qs, err := p.AllQuestions()
+	if err != nil || len(qs) != 1 {
+		return dnsCacheKey{}, false
+	}
+	opt, err := parseOPT(&p)
+	if err != nil || opt != nil && opt.Length > 0 {
+		return dnsCacheKey{}, false // options (client subnet, cookies) belong to one client
+	}
+	return dnsCacheKey{
+		name:     strings.ToLower(qs[0].Name.String()),
+		qtype:    qs[0].Type,
+		qclass:   qs[0].Class,
+		rd:       h.RecursionDesired,
+		edns:     opt != nil,
+		dnssecOK: opt != nil && opt.DNSSECAllowed(),
+	}, true
+}
+
+// parseOPT returns the EDNS header of a message whose questions p has already
+// passed, or nil if it has none.
+func parseOPT(p *dnsmessage.Parser) (*dnsmessage.ResourceHeader, error) {
+	if err := p.SkipAllAnswers(); err != nil {
+		return nil, err
+	}
+	if err := p.SkipAllAuthorities(); err != nil {
+		return nil, err
+	}
+	for {
+		h, err := p.AdditionalHeader()
+		if err == dnsmessage.ErrSectionDone {
+			return nil, nil
+		}
+		if err != nil || h.Type == dnsmessage.TypeOPT {
+			return &h, err
+		}
+		if err := p.SkipAdditional(); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func skipDNSName(msg []byte, off int) (int, bool) {
+	for range len(msg) + 1 {
+		if off >= len(msg) {
+			return 0, false
+		}
+		l := int(msg[off])
+		if l == 0 {
+			return off + 1, true
+		}
+		if l&0xC0 == 0xC0 {
+			if off+2 > len(msg) {
+				return 0, false
+			}
+			return off + 2, true
+		}
+		if l&0xC0 != 0 {
+			return 0, false
+		}
+		off += 1 + l
+		if off > len(msg) {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+// parseCacheMeta returns the RFC 2308 cache TTL in seconds and byte offsets of
+// every non-OPT TTL field so cached replies can decrement TTLs without
+// re-encoding wire compression or unknown resource records.
+func parseCacheMeta(msg []byte) (uint32, []int, bool) {
+	if len(msg) < 12 {
+		return 0, nil, false
+	}
+	flags := binary.BigEndian.Uint16(msg[2:4])
+	if flags&0x8000 == 0 || flags&0x0200 != 0 {
+		return 0, nil, false
+	}
+	rcode := dnsmessage.RCode(flags & 0x000F)
+	if rcode != dnsmessage.RCodeSuccess && rcode != dnsmessage.RCodeNameError {
+		return 0, nil, false
+	}
+	qdCount := int(binary.BigEndian.Uint16(msg[4:6]))
+	anCount := int(binary.BigEndian.Uint16(msg[6:8]))
+	nsCount := int(binary.BigEndian.Uint16(msg[8:10]))
+	arCount := int(binary.BigEndian.Uint16(msg[10:12]))
+
+	off := 12
+	for range qdCount {
+		next, ok := skipDNSName(msg, off)
+		if !ok || next+4 > len(msg) {
+			return 0, nil, false
+		}
+		off = next + 4
+	}
+
+	var offsets []int
+	var hasAnswerTTL, hasSOA bool
+	var minAnswerTTL, soaTTL uint32
+
+	walkSection := func(count int, section int) bool {
+		for range count {
+			next, ok := skipDNSName(msg, off)
+			if !ok || next+10 > len(msg) {
+				return false
+			}
+			rtype := binary.BigEndian.Uint16(msg[next : next+2])
+			ttlOff := next + 4
+			ttl := binary.BigEndian.Uint32(msg[ttlOff : ttlOff+4])
+			rdlen := int(binary.BigEndian.Uint16(msg[next+8 : next+10]))
+			rdata := next + 10
+			if rdata+rdlen > len(msg) {
+				return false
+			}
+			// OPT pseudo-records store flags/extended RCODE in the TTL bytes.
+			if rtype != dnsTypeOPT {
+				offsets = append(offsets, ttlOff)
+				if section == 0 {
+					if !hasAnswerTTL || ttl < minAnswerTTL {
+						minAnswerTTL = ttl
+						hasAnswerTTL = true
+					}
+				} else if section == 1 && rtype == dnsTypeSOA {
+					r1, ok1 := skipDNSName(msg, rdata)
+					r2, ok2 := skipDNSName(msg, r1)
+					if ok1 && ok2 && r2+20 <= rdata+rdlen {
+						negTTL := min(ttl, binary.BigEndian.Uint32(msg[r2+16:r2+20]))
+						if !hasSOA || negTTL < soaTTL {
+							soaTTL = negTTL
+							hasSOA = true
+						}
+					}
+				}
+			}
+			off = rdata + rdlen
+		}
+		return true
+	}
+
+	if !walkSection(anCount, 0) || !walkSection(nsCount, 1) || !walkSection(arCount, 2) {
+		return 0, nil, false
+	}
+	if rcode == dnsmessage.RCodeSuccess && hasAnswerTTL {
+		return minAnswerTTL, offsets, true
+	}
+	if (rcode == dnsmessage.RCodeNameError || (rcode == dnsmessage.RCodeSuccess && anCount == 0)) && hasSOA {
+		return soaTTL, offsets, true
+	}
+	return 0, nil, false
+}
 
 // DefaultDoH are DNS-over-HTTPS endpoints with IP-literal hosts (their
 // certificates carry IP SANs), so no bootstrap resolution is needed.
@@ -47,6 +329,8 @@ type Resolver struct {
 	dial      dialFunc
 	dialUDP   packetDialFunc
 	preferred atomic.Uint32 // last successful endpoint; avoid repeated waits on a failed primary
+	cache     *dnsCache
+	inFlight  chan struct{} // limits concurrent UDP queries from the jail
 }
 
 // ValidateDNS accepts DoH or UDP DNS endpoints with IP-literal hosts.
@@ -92,11 +376,41 @@ func NewResolver(urls []string, dial dialFunc, dialUDP packetDialFunc) *Resolver
 		TLSHandshakeTimeout: dnsTimeout,
 		Proxy:               nil, // never use host proxy env vars
 	}
-	return &Resolver{urls: append([]string(nil), urls...), dial: dial, dialUDP: dialUDP, client: &http.Client{Transport: tr, Timeout: dnsTimeout}}
+	return &Resolver{urls: append([]string(nil), urls...), dial: dial, dialUDP: dialUDP, client: &http.Client{Transport: tr, Timeout: dnsTimeout}, cache: newDNSCache(), inFlight: make(chan struct{}, maxDNSInFlight)}
 }
 
-// Exchange sends one DNS message and returns the response and the URL used.
+// Exchange answers one DNS message from the cache or an upstream and returns
+// the response and the URL used. Concurrent identical lookups wait for the
+// first one instead of repeating it.
 func (r *Resolver) Exchange(ctx context.Context, query []byte) ([]byte, string, error) {
+	key, cacheable := parseCacheKey(query)
+	if !cacheable {
+		return r.exchangeUpstream(ctx, query)
+	}
+	if reply, via, ok := r.cache.get(key, query); ok {
+		return reply, via, nil
+	}
+	if done := r.cache.begin(key); done == nil {
+		defer r.cache.end(key)
+	} else {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+		// Uncacheable answers and failures are not shared: ask upstream.
+		if reply, via, ok := r.cache.get(key, query); ok {
+			return reply, via, nil
+		}
+	}
+	reply, via, err := r.exchangeUpstream(ctx, query)
+	if err == nil {
+		r.cache.put(key, reply, via)
+	}
+	return reply, via, err
+}
+
+func (r *Resolver) exchangeUpstream(ctx context.Context, query []byte) ([]byte, string, error) {
 	lastErr := fmt.Errorf("no DNS endpoints configured")
 	if len(r.urls) == 0 {
 		return nil, "", lastErr
@@ -380,82 +694,84 @@ func (r *Resolver) tcpConn() net.Conn {
 	return jailSide
 }
 
-// dnsPacketConn is a net.PacketConn whose writes are DNS queries and whose
-// reads return the answers, appearing to come from the original server.
-type dnsPacketConn struct {
-	r    *Resolver
-	from net.Addr
-
-	replies  chan []byte
-	closed   chan struct{}
-	once     sync.Once
-	mu       sync.Mutex
-	deadline time.Time
-}
-
-func (r *Resolver) packetConn(m *M.Metadata) *dnsPacketConn {
-	return &dnsPacketConn{
-		r:       r,
-		from:    net.UDPAddrFromAddrPort(netip.AddrPortFrom(m.DstIP, m.DstPort)),
-		replies: make(chan []byte, 16),
-		closed:  make(chan struct{}),
-	}
-}
-
-func (c *dnsPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) {
-	query := append([]byte(nil), b...)
-	go func() {
-		resp, err := c.r.exchangeLogged(query)
+// serveUDP answers the queries of one jail UDP socket until it falls idle. A
+// later query from the same socket simply starts a new session.
+func (r *Resolver) serveUDP(c net.Conn) {
+	defer c.Close()
+	var pending atomic.Int32
+	buf := make([]byte, maxDNSQuery)
+	for {
+		_ = c.SetReadDeadline(time.Now().Add(dnsIdleTimeout))
+		n, err := c.Read(buf)
 		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() && pending.Load() > 0 {
+				continue // closing now would lose the answer
+			}
 			return
 		}
 		select {
-		case c.replies <- resp:
-		case <-c.closed:
+		case r.inFlight <- struct{}{}:
+		default:
+			continue // overloaded: drop the query like any UDP server, clients retry
 		}
-	}()
-	return len(b), nil
-}
-
-func (c *dnsPacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	c.mu.Lock()
-	dl := c.deadline
-	c.mu.Unlock()
-	var timeout <-chan time.Time
-	if !dl.IsZero() {
-		t := time.NewTimer(time.Until(dl))
-		defer t.Stop()
-		timeout = t.C
-	}
-	select {
-	case resp := <-c.replies:
-		return copy(p, resp), c.from, nil
-	case <-timeout:
-		return 0, nil, os.ErrDeadlineExceeded
-	case <-c.closed:
-		return 0, nil, net.ErrClosed
+		pending.Add(1)
+		query := bytes.Clone(buf[:n])
+		go func() {
+			defer func() { <-r.inFlight; pending.Add(-1) }()
+			if reply, err := r.exchangeLogged(query); err == nil {
+				_, _ = c.Write(fitUDP(query, reply))
+			}
+		}()
 	}
 }
 
-func (c *dnsPacketConn) Close() error {
-	c.once.Do(func() { close(c.closed) })
-	return nil
+// fitUDP returns reply unless it exceeds the size the client accepts over UDP.
+// It then returns an empty truncated answer, which makes the client use TCP.
+func fitUDP(query, reply []byte) []byte {
+	var q, a dnsmessage.Parser
+	if _, err := q.Start(query); err != nil {
+		return reply
+	}
+	if err := q.SkipAllQuestions(); err != nil {
+		return reply
+	}
+	opt, err := parseOPT(&q)
+	if err != nil {
+		return reply
+	}
+	limit := 512 // RFC 1035, and the minimum for EDNS sizes in RFC 6891
+	if opt != nil {
+		limit = max(limit, int(opt.Class))
+	}
+	if len(reply) <= limit {
+		return reply
+	}
+	h, err := a.Start(reply)
+	if err != nil {
+		return reply
+	}
+	questions, err := a.AllQuestions()
+	if err != nil {
+		return reply
+	}
+	h.Truncated = true
+	b := dnsmessage.NewBuilder(nil, h)
+	err = b.StartQuestions()
+	for _, question := range questions {
+		err = errors.Join(err, b.Question(question))
+	}
+	if opt != nil {
+		var rh dnsmessage.ResourceHeader
+		err = errors.Join(err, rh.SetEDNS0(maxDNSQuery, h.RCode, opt.DNSSECAllowed()),
+			b.StartAdditionals(), b.OPTResource(rh, dnsmessage.OPTResource{}))
+	}
+	truncated, finishErr := b.Finish()
+	if err != nil || finishErr != nil {
+		return reply
+	}
+	return truncated
 }
-
-func (c *dnsPacketConn) LocalAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4zero} }
-
-func (c *dnsPacketConn) SetDeadline(t time.Time) error { return c.SetReadDeadline(t) }
-
-func (c *dnsPacketConn) SetReadDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.deadline = t
-	c.mu.Unlock()
-	return nil
-}
-
-func (c *dnsPacketConn) SetWriteDeadline(time.Time) error { return nil }
-
-var _ net.PacketConn = (*dnsPacketConn)(nil)
 
 // tcpMetadata builds tun2socks metadata for a host-side TCP dial.
 func tcpMetadata(dst netip.AddrPort) *M.Metadata {

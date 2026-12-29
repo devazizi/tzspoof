@@ -1,0 +1,35 @@
+TIMEZONE
+  -t accepts a short name, a full name, or a part of one that is unique.
+  Programs see it in $TZ, /etc/localtime, /etc/timezone and timedatectl.
+
+  # Short name, full name, search term
+  {cmd} -t tokyo -- date
+  {cmd} -t Europe/London -- date
+  {cmd} -t kathmandu -- date
+
+  # Find a name
+  {cmd} zones berlin
+  {cmd} zones america/
+
+  Some short names: utc london paris berlin istanbul moscow tehran dubai delhi
+  singapore shanghai tokyo sydney ny chicago denver la toronto sao-paulo
+
+HOSTNAME
+  -H changes the name in the kernel, /etc/hostname and /etc/hosts, and hides the
+  real one in answers on the system bus.
+
+  {cmd} -H build-01 -- hostname
+
+MACHINE-ID
+  Programs use /etc/machine-id to recognize a computer. "random" is different in
+  every session. Use 32 lowercase hex characters to keep the same one.
+
+  {cmd} --machine-id random -- cat /etc/machine-id
+  {cmd} --machine-id 0123456789abcdef0123456789abcdef
+
+ALL TOGETHER
+  {cmd} -x socks5://127.0.0.1:2080 -t ny -H desktop-7 --machine-id random
+
+STILL RECOGNIZABLE
+  The clock itself, your user name, the kernel version, the models of your disks
+  and mainboard, and browser fingerprints do not change.

@@ -5,10 +5,12 @@ package network
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 
 	"github.com/xjasonlyu/tun2socks/v2/proxy"
+	"github.com/xjasonlyu/tun2socks/v2/proxy/reject" // also registers the scheme for proxy.Parse
 
 	M "github.com/xjasonlyu/tun2socks/v2/metadata"
 )
@@ -22,6 +24,8 @@ type Router struct {
 }
 
 var _ proxy.Proxy = (*Router)(nil)
+
+var errRejected = errors.New("refused by reject://")
 
 // NewRouter routes destinations in bypass via direct (dialed from the host
 // namespace, so host VPN routes apply) and the rest to upstream. With
@@ -54,13 +58,14 @@ func (r *Router) DialContext(ctx context.Context, m *M.Metadata) (net.Conn, erro
 	if m.DstPort == 53 && r.dns != nil {
 		return r.dns.tcpConn(), nil
 	}
-	return r.pick(m.DstIP).DialContext(ctx, m)
+	p := r.pick(m.DstIP)
+	if _, ok := p.(*reject.Reject); ok {
+		return nil, errRejected // the library returns an open connection at EOF instead
+	}
+	return p.DialContext(ctx, m)
 }
 
-// DialUDP handles UDP; :53 is answered by the resolver.
+// DialUDP handles UDP. With a resolver, transportHandler answers :53 first.
 func (r *Router) DialUDP(m *M.Metadata) (net.PacketConn, error) {
-	if m.DstPort == 53 && r.dns != nil {
-		return r.dns.packetConn(m), nil
-	}
 	return r.pick(m.DstIP).DialUDP(m)
 }

@@ -1,0 +1,35 @@
+By default a session sees all your files. These options hide some of them:
+
+  --tmp-home        an empty home directory; hides ~/.ssh, ~/.kube, browser
+                    profiles and shell history
+  --private-tmp     empty /tmp, /var/tmp and /dev/shm
+  --private-run     empty /run
+  --hide PATH       hide one file or directory
+  --hide-logs       hide /var/log and /run/log
+
+These show something again that is hidden:
+
+  --ro PATH         read-only
+  --rw PATH         with write access; also allows the sockets below PATH
+
+What a program writes to an empty directory is lost when the session ends.
+
+EXAMPLES
+  # Empty home, except for the current directory
+  {cmd} --tmp-home --rw .
+
+  # Empty home, except for the settings of git
+  {cmd} --tmp-home --ro ~/.gitconfig --rw . -- git status
+
+  # Hide two directories
+  {cmd} --hide ~/.ssh --hide ~/.kube
+
+  # Also remove tokens in environment variables
+  {cmd} --tmp-home --clean-env --rw . -- ./script.sh
+
+GOOD TO KNOW
+  - Without "-n none" or "-x", a program can still reach host processes and
+    services, which can read the hidden files for it. Combine the options if you
+    do not trust the program.
+  - A file that the shell opened for the program, as in "< secret.txt", stays
+    readable.

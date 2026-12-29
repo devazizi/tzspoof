@@ -278,3 +278,66 @@ func TestUDPAllServersFail(t *testing.T) {
 		t.Fatal("missing downstream SERVFAIL")
 	}
 }
+
+func TestUDPSessionEndsWhenIdleButNotBeforeItsAnswer(t *testing.T) {
+	t.Parallel()
+	// The answer takes longer than the idle timeout: two servers fail first.
+	silent := newUDPDNSFixture(t, -1)
+	c := udpClient(t, fixtureResolver(silent.url, silent.url, newUDPDNSFixture(t, 0).url))
+	udpLookup(t, c, query(t, "slow.invalid."))
+	start := time.Now()
+	_ = c.SetDeadline(start.Add(3 * dnsIdleTimeout))
+	if _, err := c.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("idle session was not closed: %v", err)
+	}
+	if d := time.Since(start); d > 2*dnsIdleTimeout {
+		t.Fatalf("idle session lived for %v", d)
+	}
+}
+
+func TestLargeUDPAnswerIsTruncated(t *testing.T) {
+	large := func(q []byte) []byte {
+		var p dnsmessage.Parser
+		h, _ := p.Start(q)
+		qs, _ := p.AllQuestions()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: h.ID, Response: true, RecursionAvailable: true})
+		b.EnableCompression()
+		_ = b.StartQuestions()
+		_ = b.Question(qs[0])
+		_ = b.StartAnswers()
+		for i := range 50 { // about 830 bytes
+			_ = b.AResource(dnsmessage.ResourceHeader{Name: qs[0].Name, Class: dnsmessage.ClassINET, TTL: 60}, dnsmessage.AResource{A: [4]byte{192, 0, 2, byte(i)}})
+		}
+		msg, _ := b.Finish()
+		return msg
+	}
+	url, _ := newMockUDPServer(t, large)
+	for _, tc := range []struct {
+		name      string
+		query     []byte
+		truncated bool
+	}{
+		{"no EDNS accepts 512 bytes", buildQuery(t, 7, "large.invalid.", dnsmessage.TypeA), true},
+		{"EDNS accepts 1232 bytes", buildQueryWithOPT(t, 8, "large.invalid.", false), false},
+	} {
+		reply := udpLookup(t, udpClient(t, fixtureResolver(url)), tc.query)
+		var p dnsmessage.Parser
+		h, err := p.Start(reply)
+		if err != nil || h.Truncated != tc.truncated || h.ID != uint16(tc.query[1]) || tc.truncated && len(reply) > 512 {
+			t.Errorf("%s: header=%+v size=%d err=%v", tc.name, h, len(reply), err)
+		}
+		if !matchingReply(tc.query, reply) {
+			t.Errorf("%s: question lost", tc.name)
+		}
+	}
+	// A truncated answer to an EDNS client has to carry an OPT record too.
+	q := buildQueryWithOPT(t, 9, "large.invalid.", true)
+	small := fitUDP(q, append(large(q), make([]byte, 1232)...))
+	var p dnsmessage.Parser
+	h, err := p.Start(small)
+	_ = p.SkipAllQuestions()
+	opt, optErr := parseOPT(&p)
+	if err != nil || optErr != nil || !h.Truncated || opt == nil || !opt.DNSSECAllowed() {
+		t.Fatalf("EDNS truncation: header=%+v opt=%v err=%v/%v", h, opt, err, optErr)
+	}
+}

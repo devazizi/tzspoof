@@ -31,8 +31,7 @@ func tzCLI(args []string) int {
 	fs.Lookup("list").NoOptDefVal = ""
 	action := func(err error) (int, bool) {
 		if err == pflag.ErrHelp {
-			fmt.Println("Usage: ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]\n  -s --shell   -e --env-only   -q --quiet   -p --preload\n  -H --hostname NAME   --no-bus   --hide-logs\n  -l --list [FILTER]   -c --current   -v --version\n\nFull network and filesystem options: ghostjail --help")
-			return 0, true
+			return help([]string{"tzspoof"}), true
 		}
 		if err != nil {
 			return 1, true

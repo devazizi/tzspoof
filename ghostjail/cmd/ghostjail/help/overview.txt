@@ -1,0 +1,91 @@
+ghostjail {version} - run programs with another identity and a controlled network
+
+Starts a command, or your shell, in a private session. The session can have its
+own timezone, hostname and machine-id, and its own network: none at all, or only
+through a proxy with no way around it. Root is not needed.
+
+USAGE:
+  {cmd} [run] [OPTIONS] [--] [COMMAND [ARGS...]]    without COMMAND: your shell
+  {cmd} doctor [OPTIONS]      start a session with OPTIONS and check it
+  {cmd} zones [FILTER]        list timezones
+  {cmd} status                show the session you are in
+  {cmd} help [TOPIC]          details and examples, see the topics below
+  {cmd} tzspoof ZONE ...      the short, timezone-only command line
+  {cmd} version
+
+EXAMPLES:
+  # Your shell through a proxy. If the proxy is down, nothing gets out
+  {cmd} -x socks5://127.0.0.1:2080
+
+  # The same, but reach the office network directly and look like London
+  {cmd} -x socks5://127.0.0.1:2080 --direct private -t london -H box-01
+
+  # One program without any network
+  {cmd} -n none -- python3 script.py
+
+  # A browser through the proxy, with access to your screen and sound
+  {cmd} -x socks5://127.0.0.1:2080 --allow wayland,audio -- firefox
+
+  # An unknown program: offline, with an empty home directory
+  {cmd} --analysis --ro ./sample -- ./sample/run
+
+  # Options saved in ~/.config/ghostjail/work.conf, and a check of them
+  {cmd} -p work
+  {cmd} doctor -p work
+
+Options go before the command. Everything after it belongs to the command.
+
+PROFILES:
+  -p, --profile NAME    read options from ~/.config/ghostjail/NAME.conf
+
+IDENTITY:
+  -t, --tz ZONE         timezone: tokyo, ny, Europe/London or a search term
+  -H, --hostname NAME   hostname
+      --machine-id ID   /etc/machine-id: "random" or 32 lowercase hex characters
+
+NETWORK:
+  -n, --net MODE        host:  share the host's network (default)
+                        none:  no network
+                        proxy: only through --proxy (default with --proxy)
+  -x, --proxy URL       socks5://H:P, http://H:P, socks4://H:P, ss://...,
+                        direct:// (no proxy) or reject:// (refuse everything);
+                        default with "-n proxy": socks5://127.0.0.1:2080
+      --direct CIDR     reach these addresses without the proxy; repeatable.
+                        "private": 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+      --dns URL         https://IP/dns-query or udp://IP:53; repeatable, the
+                        first is preferred; "off" disables DNS. Default:
+                        https://1.1.1.1/dns-query, https://8.8.8.8/dns-query
+  -l, --log FILE        log every connection and DNS query as JSON lines
+
+HOST SERVICES (blocked with --net none and proxy):
+      --allow NAME      let the session use ssh-agent, gpg-agent, wayland, x11,
+                        audio or session-bus; repeatable or comma-separated
+      --allow-mounts    let programs mount filesystems: Flatpak, bwrap, or
+                        ghostjail inside ghostjail. Weakens the socket barrier
+      --host-pid        keep the host's process list; background processes then
+                        outlive the session
+
+FILES:
+      --private-tmp     empty /tmp, /var/tmp and /dev/shm
+      --private-run     empty /run
+      --tmp-home        empty home directory
+      --hide PATH       hide a file or directory; repeatable
+      --ro PATH         show PATH read-only, even in a hidden place; repeatable
+      --rw PATH         the same with write access; also allows sockets below it
+      --hide-logs       hide /var/log and /run/log
+      --clean-env       pass on only PATH, HOME, USER, LOGNAME, SHELL, TERM,
+                        COLORTERM, LANG, LANGUAGE and LC_*
+
+PRESETS:
+      --analysis        for unknown software: --net none (unless you choose
+                        another network), --private-tmp, --private-run,
+                        --tmp-home, --machine-id random, --clean-env and
+                        --no-preload
+
+OTHER:
+  -q, --quiet           no banner and no warnings
+      --env-only        only set the timezone, without a private session
+      --no-preload      do not load the libc hooks for timezone and ssh
+      --no-bus          do not filter timezone and hostname on the system bus
+  -h, --help            this help
+

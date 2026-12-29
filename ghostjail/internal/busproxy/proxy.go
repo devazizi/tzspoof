@@ -33,6 +33,14 @@ const (
 	maxMessage   = 128 << 20
 )
 
+// networkServices act on the host network or describe it: resolved would look
+// names up there, and the others report the host's interfaces and MAC addresses.
+var networkServices = map[string]bool{
+	"org.freedesktop.resolve1":       true,
+	"org.freedesktop.NetworkManager": true,
+	"org.freedesktop.network1":       true,
+}
+
 // Proxy belongs to one command session; Close closes all peers and removes
 // the private socket directory. The listener stays in the host network namespace.
 type Proxy struct {
@@ -40,6 +48,7 @@ type Proxy struct {
 	Names          []string
 	zone, hostname string
 	machineID      string
+	isolatedNet    bool // refuse networkServices
 	listener       *net.UnixListener
 	mu             sync.Mutex
 	peers          map[*net.UnixConn]bool
@@ -50,7 +59,7 @@ type Proxy struct {
 
 // New creates a private proxy socket. Missing system buses are optional;
 // other setup errors are returned so callers can report degraded spoofing.
-func New(zone, hostname, machineID string) (*Proxy, error) {
+func New(zone, hostname, machineID string, isolatedNet bool) (*Proxy, error) {
 	if _, err := os.Stat(SystemSocket); err != nil {
 		return nil, err
 	}
@@ -58,8 +67,10 @@ func New(zone, hostname, machineID string) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{Path: filepath.Join(dir, "bus"), zone: zone, hostname: hostname, machineID: machineID, peers: make(map[*net.UnixConn]bool)}
-	p.Names = Hostnames()
+	p := &Proxy{Path: filepath.Join(dir, "bus"), zone: zone, hostname: hostname, machineID: machineID, isolatedNet: isolatedNet, peers: make(map[*net.UnixConn]bool)}
+	if hostname != "" {
+		p.Names = Hostnames()
+	}
 	p.listener, err = net.ListenUnix("unix", &net.UnixAddr{Name: p.Path, Net: "unix"})
 	if err != nil {
 		os.RemoveAll(dir)
@@ -371,7 +382,7 @@ func (p *Proxy) handle(c *net.UnixConn) {
 }
 
 func (p *Proxy) reply(m *dbus.Message) (*dbus.Message, bool) {
-	if m.Type != dbus.TypeMethodCall || p.zone == "" {
+	if m.Type != dbus.TypeMethodCall {
 		return nil, false
 	}
 	dest, member, iface := text(m, dbus.FieldDestination), text(m, dbus.FieldMember), text(m, dbus.FieldInterface)
@@ -386,6 +397,11 @@ func (p *Proxy) reply(m *dbus.Message) (*dbus.Message, bool) {
 		return ""
 	}
 	switch {
+	case p.isolatedNet && (networkServices[dest] || dest == driver && networkServices[arg(0)]):
+		sender = driver
+		errName, errText = "AccessDenied", "Access denied: host network services are not available in this session"
+	case p.zone == "":
+		return nil, false
 	case dest == driver && arg(0) == timedate:
 		sender = driver
 		switch member {
