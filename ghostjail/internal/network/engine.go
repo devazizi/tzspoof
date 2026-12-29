@@ -21,7 +21,6 @@ import (
 
 	// Register upstream proxy schemes for proxy.Parse.
 	_ "github.com/xjasonlyu/tun2socks/v2/proxy/http"
-	_ "github.com/xjasonlyu/tun2socks/v2/proxy/reject"
 	_ "github.com/xjasonlyu/tun2socks/v2/proxy/shadowsocks"
 	_ "github.com/xjasonlyu/tun2socks/v2/proxy/socks4"
 	_ "github.com/xjasonlyu/tun2socks/v2/proxy/socks5"
@@ -117,6 +116,7 @@ func Start(tunFD int, o Options) (*Engine, error) {
 		dev.Close()
 		return nil, fmt.Errorf("create stack: %w", err)
 	}
+	handleTCP(st, router) // before the jail's command starts, so no connection takes the old path
 	return &Engine{stack: st, tunnel: t}, nil
 }
 
