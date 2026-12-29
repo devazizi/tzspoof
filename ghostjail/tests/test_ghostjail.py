@@ -761,7 +761,7 @@ def _has_route() -> bool:
     """IPv4 default route whose source address is outside the jail range.
 
     Inside a ghostjail proxy session the "host" address is the jail's own
-    198.18.0.1, which a nested jail sees as its own tun0 address.
+    198.18.0.1, which a nested jail sees as its own eth0 address.
     """
     import ipaddress
     r = subprocess.run(["ip", "-4", "route", "get", "1.1.1.1"], capture_output=True, text=True)
@@ -870,7 +870,7 @@ class NetworkTest(unittest.TestCase):
             log = Path(d) / "conn.log"
             out = lines(sandbox(f"$G -q -x direct:// --dns off -l {log} -- sh -c "
                                 f"'ip -br link | cut -d\" \" -f1 | sort | tr \"\\n\" \" \"; echo; {CURL} {s.url}'"))
-            self.assertEqual(out, ["lo tun0 ", "204"])
+            self.assertEqual(out, ["eth0 lo ", "204"])
             self.assertIn("[TCP] 198.18.0.1:", log.read_text())
 
     def test_kill_switch_dead_proxy(self):

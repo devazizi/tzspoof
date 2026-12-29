@@ -22,7 +22,7 @@ func loUp() error {
 	return nil
 }
 
-// createTun creates and configures tun0 as the only route out of the jail
+// createTun creates and configures the tun device as the only route out of the jail
 // and returns its fd. IPv6 gets no route, so v6 traffic cannot leave.
 func createTun() (int, error) {
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)

@@ -20,7 +20,7 @@ ghostjail --analysis -t ny -H desktop-7 --ro ./samples -- ./samples/unknown.bin
  host network namespace                       new user/mount/UTS/net namespaces
 ┌─────────────────────────────────┐          ┌──────────────────────────────────────┐
 │ ghostjail (parent)              │  tun fd  │ ghostjail init -> your command        │
-│  gVisor TCP/IP stack (tun2socks)│<─────────│  lo + tun0 (198.18.0.1/15): only route│
+│  gVisor TCP/IP stack (tun2socks)│<─────────│  lo + eth0 (198.18.0.1/15): only route│
 │  router per connection:         │ SCM_RIGHTS│  /etc/localtime, timezone, hostname, │
 │   --direct CIDR -> direct dial  │          │  hosts, nsswitch, machine-id, resolv  │
 │   :53 UDP/TCP   -> DNS resolver │          │  replaced by private mounts          │
@@ -28,11 +28,11 @@ ghostjail --analysis -t ny -H desktop-7 --ro ./samples -- ./samples/unknown.bin
 └─────────────────────────────────┘          └──────────────────────────────────────┘
 ```
 
-- The child creates `tun0` inside its own network namespace (allowed without
+- The child creates the tun device `eth0` inside its own network namespace (allowed without
   root inside a user namespace) and passes the file descriptor to the parent.
   The parent stays in the host namespace, so it can reach your local proxy and
   your VPN routes, and runs a userspace TCP/IP stack on that descriptor.
-- **Kill switch by construction:** `tun0` is the jail's only interface. If the
+- **Kill switch by construction:** `eth0` is the jail's only interface. If the
   proxy is down, `connect()` fails with `ECONNREFUSED`; no packet can take
   another route. IPv6 has no route at all.
 - **Host sockets are out of reach.** Unix sockets ignore network namespaces, so
@@ -235,7 +235,7 @@ dig api.anthropic.com +tcp +tries=1 +time=3 +stats
 | `tunjail_ctl.py exec [cmd]` | `ghostjail -x socks5://127.0.0.1:2080 --direct private -- [cmd]` |
 | `CORPORATE_SUBNETS` | `--direct private` or `--direct 192.168.113.0/24 --direct ...` |
 | DoH DNS proxy daemon | built in (`--dns`) |
-| `OUTPUT DROP` kill switch, IPv6 off | built in (single `tun0` route, no IPv6 route) |
+| `OUTPUT DROP` kill switch, IPv6 off | built in (single `eth0` route, no IPv6 route) |
 | private `/tmp` | `--private-tmp` |
 | `status` connectivity checks | `ghostjail status`; `--log FILE` for every connection |
 
@@ -295,6 +295,8 @@ signal your other processes.
   as long as the proxy does, up to 30 seconds. Every failure looks like
   `ECONNREFUSED`; `--log` has the reason. Shadowsocks does not report whether
   the destination was reached.
+- Only the name of `eth0` looks like a network card. `ip link` still shows a
+  tun device without a MAC address, with the address 198.18.0.1 and MTU 65520.
 - DNS answers include AAAA records but the jail has no IPv6 route; programs
   fall back to IPv4.
 - `--hide` and `--tmp-home` mask paths, but an already open file descriptor
@@ -312,7 +314,7 @@ signal your other processes.
 
 ```
 cmd/ghostjail/       CLI and host-side session (namespaces, handshake, signals)
-internal/sandbox/    in-jail init: mounts, hostname, tun0, capability drop, exec
+internal/sandbox/    in-jail init: mounts, hostname, eth0, capability drop, exec
 internal/network/    host-side stack: router, UDP/DoH resolver, logging
 internal/identity/   timezone resolution, hostname rules, /etc file contents
 internal/config/     session settings shared by both sides

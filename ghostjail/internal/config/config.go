@@ -12,7 +12,7 @@ const (
 // Jail-side addressing for NetProxy. 198.18.0.0/15 is reserved for
 // benchmarking (RFC 2544) and does not collide with corporate ranges.
 const (
-	TunName      = "tun0"
+	TunName      = "eth0" // looks like a network card; programs treat "tun*" as a VPN
 	TunAddr      = "198.18.0.1/15"
 	TunDNSServer = "198.18.0.2" // any UDP/TCP :53 is intercepted; this is just the resolv.conf target
 	TunMTU       = 65520        // tun packets never reach a real link, and per-packet work limits throughput
