@@ -396,6 +396,41 @@ class CliTest(unittest.TestCase):
         self.assertEqual(sandbox("$G -q -- /nonexistent").returncode, 127)
         self.assertEqual(sandbox("$G -q -- sh -c 'kill -TERM $$'").returncode, 128 + 15)
 
+    def test_profile(self):
+        with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
+            (Path(d) / "ghostjail").mkdir()
+            (Path(d) / "ghostjail/work.conf").write_text("# office\n-t tokyo\n-H office\n-n none\n-q\n")
+            show = "-- sh -c 'date +%Z; uname -n; ls /sys/class/net'"
+            out = lines(sandbox(f"export XDG_CONFIG_HOME={d}; $G -p work {show}; $G -p work -H box {show}"))
+            self.assertEqual(out, ["JST", "office", "lo", "JST", "box", "lo"])
+            show = f"-- sh -c 'ls {d}/ghostjail | wc -l'"  # may contain proxy credentials
+            out = lines(sandbox(f"export XDG_CONFIG_HOME={d}; $G -p work {show}; $G -p work -n host {show}"))
+            self.assertEqual(out, ["0", "1"])
+            r = sandbox(f"XDG_CONFIG_HOME={d} $G -p home -- true")
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("available: work", r.stderr)
+
+    def test_allow_exposes_one_service(self):
+        with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
+            for name in ("agent", "other"):
+                server = socket.create_server(f"{d}/{name}", family=socket.AF_UNIX)
+                self.addCleanup(server.close)
+            probe = ("import os,socket\n"
+                     "for p in (os.environ.get('SSH_AUTH_SOCK', 'unset'), %r):\n"
+                     "  try: socket.socket(socket.AF_UNIX).connect(p); print('open')\n"
+                     "  except OSError: print('blocked')" % f"{d}/other")
+            env = CLEAN_ENV | {"SSH_AUTH_SOCK": f"{d}/agent"}
+            for args, want in ((["-n", "none"], ["blocked", "blocked"]), (["-n", "none", "--allow", "ssh-agent"], ["open", "blocked"]),
+                               (["--analysis", "--allow", "ssh-agent"], ["open", "blocked"])):
+                with self.subTest(args=args):
+                    r = subprocess.run([str(GJ), "-q", *args, "--", "/usr/bin/python3", "-I", "-c", probe],
+                                       capture_output=True, text=True, timeout=20, env=env)
+                    self.assertEqual((lines(r), r.stderr), (want, ""))
+            r = subprocess.run([str(GJ), "-n", "none", "--allow", "ssh-agent", "--", "true"], capture_output=True,
+                               text=True, timeout=20, env=CLEAN_ENV | {"SSH_AUTH_SOCK": f"{d}/gone"})
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("warning: --allow ssh-agent", r.stderr)
+
     def test_rejects_bad_input(self):
         for args in ("-H -bad", "-t nowhere-zone", "--machine-id XYZ", "-n bogus", "--direct 10.0.0.0/8",
                      "--log /tmp/x", "-x socks5://h:1 --dns http://1.1.1.1/q", "--hide relative/path"):

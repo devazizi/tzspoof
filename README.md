@@ -39,6 +39,9 @@ bin/tzspoof -c
 # Timezone, hostname and proxy-only networking in one session:
 bin/ghostjail -t london -H box-01 -x socks5://127.0.0.1:2080 --direct private
 
+# The same options from ~/.config/ghostjail/work.conf:
+bin/ghostjail -p work
+
 # Offline session with private home, /tmp and /run:
 bin/ghostjail --analysis -t ny -H desktop-7 -- /usr/bin/env
 ```

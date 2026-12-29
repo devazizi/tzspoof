@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -416,7 +417,7 @@ func buildEnv(s *config.Session) []string {
 		if drop[k] || strings.HasPrefix(k, "GHOSTJAIL") || strings.HasPrefix(k, "TZSPOOF") {
 			continue
 		}
-		if s.CleanEnv && !cleanEnvKeep[k] && !strings.HasPrefix(k, "LC_") {
+		if s.CleanEnv && !cleanEnvKeep[k] && !strings.HasPrefix(k, "LC_") && !slices.Contains(s.KeepEnv, k) {
 			continue
 		}
 		if _, overridden := set[k]; overridden {

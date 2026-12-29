@@ -89,6 +89,7 @@ ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 
 | Option | Meaning |
 |---|---|
+| `-p, --profile NAME` | Read options from `~/.config/ghostjail/NAME.conf`. See [Profiles](#profiles) |
 | `-t, --tz ZONE` | Timezone: alias (`tokyo`, `ny`), name (`Europe/London`) or search term |
 | `-H, --hostname NAME` | Hostname via UTS namespace; also `/etc/hostname`, `/etc/hosts` (`127.0.1.1 NAME` first) and `files` first in `nsswitch.conf` |
 | `--machine-id ID` | Replace `/etc/machine-id` and `/var/lib/dbus/machine-id`: `random` or 32 hex chars |
@@ -101,8 +102,9 @@ ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 | `--private-run` | Empty `/run`: hides every host socket (`docker.sock`, system/session D-Bus, ssh/gpg agents, systemd) |
 | `--tmp-home` | Empty `$HOME` (hides `~/.ssh`, `~/.kube`, browser profiles, shell history) |
 | `--hide PATH` | Mask a file or directory; for a symlink, its target. Repeatable |
+| `--allow NAME` | Expose a host service to `--net none`/`proxy` sessions: `ssh-agent`, `gpg-agent`, `wayland`, `x11`, `audio`, `session-bus`. Repeatable or comma-separated. See [Host sockets](#host-sockets) |
 | `--ro PATH`, `--rw PATH` | Expose a host path at the same location, even under a hidden `$HOME`/`/tmp`. `--rw` includes the sockets below it |
-| `--clean-env` | Minimal environment (`PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LANGUAGE LC_*`), no `GHOSTJAIL*`/`TZ` markers |
+| `--clean-env` | Minimal environment (`PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LANGUAGE LC_*`), no `GHOSTJAIL*`/`TZ` markers. `--allow` keeps the variables its service needs |
 | `--allow-mounts` | With `--net none`/`proxy`: let programs mount filesystems, e.g. `bwrap`, Flatpak or a nested ghostjail. See [Host sockets](#host-sockets) |
 | `--host-pid` | Keep the host's process list with `--net none`/`proxy`. Background processes then outlive the session, without network. Needed in containers that restrict mounting `/proc` |
 | `--no-preload` | Disable the embedded libc hooks; an `LD_PRELOAD` you set yourself stays |
@@ -121,19 +123,53 @@ and `1` in `tzspoof` or `ghostjail tzspoof`. Other exit codes include `125`
 for jail setup failure, `126` when the command cannot execute, and `127`
 when the command is missing.
 
+### Profiles
+
+A profile is a file with one option per line, written as on the command line:
+
+```bash
+mkdir -p ~/.config/ghostjail
+cat > ~/.config/ghostjail/work.conf <<'END'
+# office proxy, intranet direct
+--proxy socks5://127.0.0.1:2080
+--direct private
+--dns https://8.8.8.8/dns-query
+--allow ssh-agent,wayland
+END
+chmod 600 ~/.config/ghostjail/work.conf
+
+ghostjail -p work                       # your shell
+ghostjail -p work -H box -- firefox     # with one more option
+```
+
+- The value is the rest of the line, so spaces need no quotes. `~/` at its start
+  is your home directory. Variables such as `$HOME` are not expanded.
+- `#` starts a comment, at the start of a line or after a space. Put a value
+  that contains ` #` in quotes.
+- Options on the command line win over the profile. Repeatable ones (`--direct`,
+  `--dns`, `--hide`, `--ro`, `--rw`, `--allow`) add up, with the profile's first.
+  `--private-tmp=false` switches off an option without a value.
+- A profile cannot contain a command or another profile.
+- `--net none` and `--net proxy` sessions see `~/.config/ghostjail` as empty,
+  because a proxy URL may contain a password.
+
 ### Host sockets
 
 With `--net none` and `--net proxy`, the command cannot connect to Unix sockets
-created outside the session. `--rw` exposes a single socket, or all sockets
-below a directory, again:
+created outside the session. `--allow` exposes a common service again, and
+`--rw` any other socket, or all sockets below a directory:
 
 ```bash
 P=socks5://127.0.0.1:2080
-ghostjail -x $P --rw "$SSH_AUTH_SOCK" -- git fetch                   # ssh keys from your agent
-ghostjail -x $P --rw "$XDG_RUNTIME_DIR/bus" -- gh auth status        # keyring, notifications
-ghostjail -x $P --rw "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" -- firefox  # Wayland
-ghostjail -x $P --rw /tmp/.X11-unix/X0 --ro "${XAUTHORITY:-$HOME/.Xauthority}" -- xterm  # X11
+ghostjail -x $P --allow ssh-agent -- git fetch          # ssh keys from your agent
+ghostjail -x $P --allow session-bus -- gh auth status   # keyring, notifications
+ghostjail -x $P --allow wayland,audio -- firefox
+ghostjail -x $P --allow x11 -- xterm
+ghostjail -x $P --rw /run/docker.sock -- docker ps
 ```
+
+If a service is not running, `--allow` prints a warning and the session starts
+without it.
 
 Some sockets open a way around the proxy: anything on the session bus can ask
 `systemd --user` to start a process outside the jail, `docker.sock` starts

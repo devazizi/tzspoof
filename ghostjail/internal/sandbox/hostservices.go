@@ -143,7 +143,11 @@ func within(path string, dirs []string) bool {
 // (session bus, "systemd --user", Wayland, agents). It runs before --ro/--rw
 // binds are attached, so those expose single entries again.
 func hideHostServices(sc *scratch) error {
-	for _, p := range hostServicePaths(os.Getenv) {
+	paths := hostServicePaths(os.Getenv)
+	if dir, err := config.ProfileDir(); err == nil {
+		paths = append(paths, dir)
+	}
+	for _, p := range paths {
 		if err := hidePath(sc, p); err != nil && !unreachable(err) {
 			return err
 		}

@@ -30,6 +30,10 @@ USAGE:
   ghostjail version
   ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 
+PROFILES:
+  -p, --profile NAME      read options from ~/.config/ghostjail/NAME.conf, one per line; options on
+                          the command line win, and repeatable ones add up
+
 IDENTITY:
   -t, --tz ZONE           timezone: alias (tokyo, ny), name (Europe/London) or search term
   -H, --hostname NAME     hostname (UTS namespace, /etc/hostname, /etc/hosts)
@@ -40,7 +44,9 @@ NETWORK:
   -x, --proxy URL         upstream for --net proxy: socks5://H:P, http://H:P, ss://..., direct://, reject://
                           (default socks5://127.0.0.1:2080). The jail has no other route: kill switch.
                           With none and proxy, host processes and Unix sockets (session bus, Docker,
-                          X11/Wayland, tmux, agents) are out of reach too; --rw SOCKET exposes one again
+                          X11/Wayland, tmux, agents) are out of reach too
+      --allow NAME        expose a host service again: ssh-agent, gpg-agent, wayland, x11, audio,
+                          session-bus; repeatable or comma-separated. --rw SOCKET does it for others
       --direct CIDR       dial CIDR directly from the host network (VPN/intranet); repeatable.
                           "private" = 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
       --dns URL           DNS endpoint: https://IP/dns-query or udp://IP:53; repeatable
@@ -144,39 +150,64 @@ var privateNets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 func parseRun(args []string) (*config.Session, network.Options, error) {
 	var (
-		tz, hostname, machineID, netMode, proxyURL, logFile                   string
-		direct, hide, roBinds, rwBinds, dns                                   []string
+		tz, hostname, machineID, netMode, proxyURL, logFile, profile          string
+		direct, hide, roBinds, rwBinds, dns, allow                            []string
 		privateTmp, privateRun, tmpHome, analysis, quiet, cleanEnv, noPreload bool
 		noBus, hideLogs, envOnly, hostPID, allowMounts                        bool
 	)
-	fs := pflag.NewFlagSet("ghostjail", pflag.ContinueOnError)
-	fs.SetInterspersed(false) // everything after the command belongs to it
-	fs.Usage = func() {}
-	fs.StringVarP(&tz, "tz", "t", "", "")
-	fs.StringVarP(&hostname, "hostname", "H", "", "")
-	fs.StringVar(&machineID, "machine-id", "", "")
-	fs.StringVarP(&netMode, "net", "n", "", "")
-	fs.StringVarP(&proxyURL, "proxy", "x", "", "")
-	fs.StringArrayVar(&direct, "direct", nil, "")
-	fs.StringArrayVar(&dns, "dns", nil, "")
-	fs.StringVarP(&logFile, "log", "l", "", "")
-	fs.BoolVar(&privateTmp, "private-tmp", false, "")
-	fs.BoolVar(&privateRun, "private-run", false, "")
-	fs.BoolVar(&tmpHome, "tmp-home", false, "")
-	fs.StringArrayVar(&hide, "hide", nil, "")
-	fs.StringArrayVar(&roBinds, "ro", nil, "")
-	fs.StringArrayVar(&rwBinds, "rw", nil, "")
-	fs.BoolVar(&cleanEnv, "clean-env", false, "")
-	fs.BoolVar(&noPreload, "no-preload", false, "")
-	fs.BoolVar(&noBus, "no-bus", false, "")
-	fs.BoolVar(&hideLogs, "hide-logs", false, "")
-	fs.BoolVar(&envOnly, "env-only", false, "")
-	fs.BoolVar(&hostPID, "host-pid", false, "")
-	fs.BoolVar(&allowMounts, "allow-mounts", false, "")
-	fs.BoolVar(&analysis, "analysis", false, "")
-	fs.BoolVarP(&quiet, "quiet", "q", false, "")
+	// Defining the flags also resets their variables.
+	define := func() *pflag.FlagSet {
+		fs := pflag.NewFlagSet("ghostjail", pflag.ContinueOnError)
+		fs.SetInterspersed(false) // everything after the command belongs to it
+		fs.Usage = func() {}
+		fs.StringVarP(&profile, "profile", "p", "", "")
+		fs.StringVarP(&tz, "tz", "t", "", "")
+		fs.StringVarP(&hostname, "hostname", "H", "", "")
+		fs.StringVar(&machineID, "machine-id", "", "")
+		fs.StringVarP(&netMode, "net", "n", "", "")
+		fs.StringVarP(&proxyURL, "proxy", "x", "", "")
+		fs.StringArrayVar(&direct, "direct", nil, "")
+		fs.StringArrayVar(&dns, "dns", nil, "")
+		fs.StringVarP(&logFile, "log", "l", "", "")
+		fs.BoolVar(&privateTmp, "private-tmp", false, "")
+		fs.BoolVar(&privateRun, "private-run", false, "")
+		fs.BoolVar(&tmpHome, "tmp-home", false, "")
+		fs.StringArrayVar(&hide, "hide", nil, "")
+		fs.StringArrayVar(&roBinds, "ro", nil, "")
+		fs.StringArrayVar(&rwBinds, "rw", nil, "")
+		fs.StringSliceVar(&allow, "allow", nil, "")
+		fs.BoolVar(&cleanEnv, "clean-env", false, "")
+		fs.BoolVar(&noPreload, "no-preload", false, "")
+		fs.BoolVar(&noBus, "no-bus", false, "")
+		fs.BoolVar(&hideLogs, "hide-logs", false, "")
+		fs.BoolVar(&envOnly, "env-only", false, "")
+		fs.BoolVar(&hostPID, "host-pid", false, "")
+		fs.BoolVar(&allowMounts, "allow-mounts", false, "")
+		fs.BoolVar(&analysis, "analysis", false, "")
+		fs.BoolVarP(&quiet, "quiet", "q", false, "")
+		return fs
+	}
+	fs := define()
 	if err := fs.Parse(args); err != nil {
 		return nil, network.Options{}, err
+	}
+	if profile != "" {
+		name := profile
+		profileArgs, err := loadProfile(name)
+		if err != nil {
+			return nil, network.Options{}, err
+		}
+		// Parse the profile first, so that the command line wins.
+		fs = define()
+		if err := fs.Parse(profileArgs); err != nil {
+			return nil, network.Options{}, fmt.Errorf("profile %s: %w", name, err)
+		}
+		if profile != "" || fs.NArg() > 0 {
+			return nil, network.Options{}, fmt.Errorf("profile %s: may contain only options, no commands and no --profile", name)
+		}
+		if err := fs.Parse(args); err != nil {
+			return nil, network.Options{}, err
+		}
 	}
 
 	s := &config.Session{Command: fs.Args(), Quiet: quiet, PrivateTmp: privateTmp, PrivateRun: privateRun, TmpHome: tmpHome}
@@ -305,6 +336,23 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 			}
 			s.Binds = append(s.Binds, config.Bind{Path: abs, Writable: i == 1})
 		}
+	}
+
+	for _, name := range allow {
+		service, err := findHostService(name)
+		if err != nil {
+			return nil, o, err
+		}
+		binds, err := service.find()
+		if err != nil {
+			// Not fatal, so that a profile also works without a desktop session.
+			if !quiet {
+				fmt.Fprintf(os.Stderr, "ghostjail: warning: --allow %s: %v\n", name, err)
+			}
+			continue
+		}
+		s.Binds = append(s.Binds, binds...)
+		s.KeepEnv = append(s.KeepEnv, service.env...)
 	}
 
 	if len(s.Command) == 0 {

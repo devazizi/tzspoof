@@ -2,6 +2,12 @@
 // parent and the in-jail init process.
 package config
 
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
 // Network modes.
 const (
 	NetHost  = "host"  // share the host network (no network namespace)
@@ -64,5 +70,17 @@ type Session struct {
 	// CleanEnv starts the command with a minimal environment instead of
 	// inheriting the caller's (tokens, agent sockets, KUBECONFIG, ...).
 	CleanEnv bool `json:"clean_env"`
-	Quiet    bool `json:"quiet"`
+	// KeepEnv are variables that CleanEnv keeps in addition.
+	KeepEnv []string `json:"keep_env,omitempty"`
+	Quiet   bool     `json:"quiet"`
+}
+
+// ProfileDir holds the user's profiles. Isolated sessions do not see it: a
+// profile may contain proxy credentials.
+func ProfileDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("find profiles: %w", err)
+	}
+	return filepath.Join(dir, "ghostjail"), nil
 }
