@@ -15,7 +15,7 @@ const (
 	TunName      = "tun0"
 	TunAddr      = "198.18.0.1/15"
 	TunDNSServer = "198.18.0.2" // any UDP/TCP :53 is intercepted; this is just the resolv.conf target
-	TunMTU       = 1500
+	TunMTU       = 65520        // tun packets never reach a real link, and per-packet work limits throughput
 )
 
 // Bind exposes a host path at the same path inside the jail, applied after
