@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/pflag"
 
@@ -26,6 +27,7 @@ const usage = `ghostjail %s - rootless identity spoofing and network jail
 USAGE:
   ghostjail [run] [OPTIONS] [--] [COMMAND [ARGS...]]   (default: $SHELL)
   ghostjail zones [FILTER]                             list timezones
+  ghostjail doctor [OPTIONS]                           start a session with OPTIONS and check it
   ghostjail status                                     show the current session
   ghostjail version
   ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
@@ -86,6 +88,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == sandbox.InitArg {
 		sandbox.Init() // never returns
 	}
+	if len(os.Args) > 2 && os.Args[1] == probeArg {
+		os.Exit(probe(os.Args[2], os.Args[3:]))
+	}
 	if filepath.Base(os.Args[0]) == "tzspoof" {
 		os.Exit(tzCLI(os.Args[1:]))
 	}
@@ -106,6 +111,8 @@ func cli(args []string) int {
 				fmt.Println(z)
 			}
 			return 0
+		case "doctor":
+			return doctor(args[1:])
 		case "status":
 			return status()
 		case "version", "--version", "-v":
@@ -130,8 +137,19 @@ func runCLI(args []string, usageErrorCode int) int {
 		fmt.Fprintf(os.Stderr, "ghostjail: %v\n", err)
 		return usageErrorCode
 	}
+	if len(s.Command) == 0 {
+		shell := os.Getenv("SHELL")
+		if shell == "" {
+			shell = "/bin/sh"
+		}
+		s.Command = []string{shell}
+	}
 	if !s.Quiet {
 		fmt.Fprintln(os.Stderr, banner(s, netOpts))
+		// A slow answer says nothing, so do not wait long for one.
+		if err := network.CheckProxy(netOpts.Proxy, 300*time.Millisecond); err != nil && !os.IsTimeout(err) {
+			fmt.Fprintf(os.Stderr, "ghostjail: warning: the proxy is not reachable, so connections will fail: %v\n", err)
+		}
 	}
 	if s.Net == config.NetProxy {
 		if err := network.SetupLogging(netOpts.LogFile); err != nil {
@@ -355,13 +373,6 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		s.KeepEnv = append(s.KeepEnv, service.env...)
 	}
 
-	if len(s.Command) == 0 {
-		shell := os.Getenv("SHELL")
-		if shell == "" {
-			shell = "/bin/sh"
-		}
-		s.Command = []string{shell}
-	}
 	s.CleanEnv = cleanEnv
 	return s, o, nil
 }

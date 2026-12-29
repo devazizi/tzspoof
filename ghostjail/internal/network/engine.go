@@ -3,11 +3,13 @@ package network
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -98,6 +100,28 @@ func RedactProxy(s string) string {
 		address = "***" // legacy form: everything is one base64 string
 	}
 	return u.Scheme + "://" + address
+}
+
+// CheckProxy tests from the host side whether the proxy accepts connections.
+// Schemes without a proxy, and an address that is hidden in a legacy ss://
+// URL, pass.
+func CheckProxy(s string, timeout time.Duration) error {
+	if s != "" && !strings.Contains(s, "://") {
+		s = "socks5://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || s == "" || u.Scheme == "direct" || u.Scheme == "reject" || u.Scheme == "ss" && u.User == nil {
+		return nil // ParseProxy reports invalid URLs
+	}
+	kind, address := "tcp", u.Host
+	if address == "" {
+		kind, address = "unix", u.Path
+	}
+	c, err := net.DialTimeout(kind, address, timeout)
+	if err != nil {
+		return err
+	}
+	return c.Close()
 }
 
 // SetupLogging routes the stack's log to path (JSON lines), or discards it.

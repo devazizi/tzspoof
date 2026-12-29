@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sabz/ghostjail/internal/config"
+	"github.com/sabz/ghostjail/internal/network"
 )
 
 func TestNamespaceOptionsRejectEnvOnly(t *testing.T) {
@@ -112,5 +114,39 @@ func TestAllow(t *testing.T) {
 	}
 	if _, _, err := parseRun([]string{"--allow", "docker"}); err == nil || !strings.Contains(err.Error(), "ssh-agent") {
 		t.Fatalf("unknown name: %v", err)
+	}
+}
+
+func TestCheckProxy(t *testing.T) {
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	path := filepath.Join(t.TempDir(), "s")
+	unix, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close()
+	for url, ok := range map[string]bool{
+		"": true, "direct://": true, "reject://": true, "ss://YTpiQGg6MQ==": true,
+		tcp.Addr().String(): true, "http://u:pw-secret@" + tcp.Addr().String(): true, "socks5://" + path: true,
+		"127.0.0.1:1": false, "socks5://u:pw-secret@127.0.0.1:1": false, "socks5://" + path + "x": false,
+	} {
+		err := network.CheckProxy(url, time.Second)
+		if (err == nil) != ok || err != nil && strings.Contains(err.Error(), "pw-secret") {
+			t.Errorf("CheckProxy(%q) = %v", url, err)
+		}
+	}
+}
+
+func TestParseTrace(t *testing.T) {
+	address, country, err := parseTrace("fl=1\nip=2001:db8::1\nts=1\nloc=DE\n")
+	if err != nil || address != "2001:db8::1" || country != "DE" {
+		t.Fatalf("%q %q %v", address, country, err)
+	}
+	if _, _, err := parseTrace("<html>login</html>"); err == nil {
+		t.Fatal("accepted a page that is not a trace")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -188,8 +189,7 @@ func restrictSockets(s *config.Session) error {
 	if s.AllowMounts {
 		return nil
 	}
-	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
-	if errno != 0 || abi < landlockSocketABI {
+	if !BlocksLaterSockets() {
 		warn(s, "this kernel cannot block Unix sockets that the host creates during the session (needs Landlock ABI %d)", landlockSocketABI)
 		return nil
 	}
@@ -213,6 +213,38 @@ func restrictSockets(s *config.Session) error {
 		return fmt.Errorf("landlock restrict: %w", errno)
 	}
 	return nil
+}
+
+// BlocksLaterSockets reports whether the kernel can refuse sockets that the
+// host creates after the start of a session.
+func BlocksLaterSockets() bool {
+	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
+	return errno == 0 && abi >= landlockSocketABI
+}
+
+// Allows reports whether a session with these settings can use the host sockets
+// at path, a socket or a directory with sockets.
+func Allows(s *config.Session, path string) bool {
+	return within(path, allowedSockets(s))
+}
+
+// ForbiddenSockets lists the host sockets that this user may use, but that a
+// session with these settings has to block.
+func ForbiddenSockets(s *config.Session) ([]string, error) {
+	bound, err := BoundSockets()
+	if err != nil {
+		return nil, err
+	}
+	allowed := allowedSockets(s)
+	var paths []string
+	for _, p := range slices.Concat(bound, findSockets("/run"), findSockets(fmt.Sprintf("/run/user/%d", os.Getuid()))) {
+		p, err := filepath.EvalSymlinks(p)
+		if err == nil && isSocket(p) && !within(p, allowed) && unix.Access(p, unix.W_OK) == nil {
+			paths = append(paths, p)
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
 }
 
 func landlockAllow(ruleset int, path string, access uint64) error {

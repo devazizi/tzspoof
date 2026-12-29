@@ -82,6 +82,7 @@ sessions expose the extracted directory read-only, including with private `/tmp`
 ```
 ghostjail [run] [OPTIONS] [--] [COMMAND [ARGS...]]   (default: $SHELL)
 ghostjail zones [FILTER]
+ghostjail doctor [OPTIONS]                           (check a session with OPTIONS)
 ghostjail status
 ghostjail version
 ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
@@ -152,6 +153,30 @@ ghostjail -p work -H box -- firefox     # with one more option
 - A profile cannot contain a command or another profile.
 - `--net none` and `--net proxy` sessions see `~/.config/ghostjail` as empty,
   because a proxy URL may contain a password.
+
+### Checking a session
+
+`ghostjail doctor` starts a session with the options you give it, tests it from
+the inside, and exits with `1` if something is wrong:
+
+```console
+$ ghostjail doctor -p work
+ok    barrier     the kernel also blocks sockets created during the session
+warn  allowed     ssh-agent can be used from the session
+warn  allowed     wayland can be used from the session
+info  blocked     x11, audio, session-bus (if a program needs one: --allow NAME)
+FAIL  proxy       socks5://127.0.0.1:2080 is not reachable: dial tcp 127.0.0.1:2080: connect: connection refused
+...
+```
+
+It checks the proxy, DNS and internet access, the hostname, timezone and
+machine-id, privileges, and whether host processes, sockets and network cards
+are out of reach. To show which address websites see, it requests
+`https://www.cloudflare.com/cdn-cgi/trace` through the session, so Cloudflare
+sees that request. Nothing else is contacted except your proxy and DNS servers.
+
+`ghostjail -x ...` also prints a warning at the start if the proxy refuses
+connections.
 
 ### Host sockets
 
@@ -273,7 +298,7 @@ dig api.anthropic.com +tcp +tries=1 +time=3 +stats
 | DoH DNS proxy daemon | built in (`--dns`) |
 | `OUTPUT DROP` kill switch, IPv6 off | built in (single `eth0` route, no IPv6 route) |
 | private `/tmp` | `--private-tmp` |
-| `status` connectivity checks | `ghostjail status`; `--log FILE` for every connection |
+| `status` connectivity checks | `ghostjail doctor -x ...`; `--log FILE` for every connection |
 
 Differences: sessions do not share one jail (each `ghostjail` has its own
 stack), and host loopback services are not reachable from inside. A prompt

@@ -410,6 +410,11 @@ class CliTest(unittest.TestCase):
             self.assertEqual(r.returncode, 2)
             self.assertIn("available: work", r.stderr)
 
+    def test_warns_about_unreachable_proxy(self):
+        for args, warned in (("-x socks5://127.0.0.1:1", True), ("-q -x socks5://127.0.0.1:1", False), ("-x direct://", False)):
+            with self.subTest(args=args):
+                self.assertEqual("proxy is not reachable" in sandbox(f"$G {args} -- true").stderr, warned)
+
     def test_allow_exposes_one_service(self):
         with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
             for name in ("agent", "other"):
@@ -430,6 +435,33 @@ class CliTest(unittest.TestCase):
                                text=True, timeout=20, env=CLEAN_ENV | {"SSH_AUTH_SOCK": f"{d}/gone"})
             self.assertEqual(r.returncode, 0)
             self.assertIn("warning: --allow ssh-agent", r.stderr)
+
+    def test_doctor(self):
+        def doctor(args: str) -> tuple[int, dict[str, str]]:
+            r = sandbox(f"$G doctor {args}")
+            self.assertEqual(r.stderr, "")
+            rows = [line.split(None, 2) for line in r.stdout.split("\n\n")[0].splitlines()]
+            return r.returncode, {topic: level for level, topic, _ in rows}
+        rc, seen = doctor("-n none -H box -t tokyo --machine-id random")
+        self.assertEqual(rc, 0)
+        for topic in ("hostname", "timezone", "machine-id", "privileges", "processes", "sockets", "cards"):
+            self.assertEqual(seen.get(topic), "ok", topic)
+        with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
+            server = socket.create_server(f"{d}/wl", family=socket.AF_UNIX)
+            self.addCleanup(server.close)
+            for args, want in (("", "info +blocked .*wayland"), (f"--rw {d}", "warn +allowed +wayland")):
+                r = sandbox(f"XDG_RUNTIME_DIR={d} WAYLAND_DISPLAY=wl $G doctor -n none {args}")
+                self.assertRegex(r.stdout, want)
+        self.assertEqual(doctor("--analysis")[0], 0)  # the probe itself has to survive the masks
+        rc, seen = doctor("-x socks5://127.0.0.1:1")
+        self.assertEqual((rc, seen["proxy"], seen["sockets"]), (1, "FAIL", "ok"))
+        self.assertNotIn("dns", seen)
+        rc, seen = doctor("-x direct:// --dns udp://127.0.0.1:1")
+        self.assertEqual((rc, seen["dns"]), (1, "FAIL"))
+        rc, seen = doctor("")
+        self.assertEqual((rc, seen["network"], seen["processes"]), (0, "warn", "warn"))
+        for args in ("-n none -- ls", "--env-only"):
+            self.assertEqual(sandbox(f"$G doctor {args}").returncode, 2)
 
     def test_rejects_bad_input(self):
         for args in ("-H -bad", "-t nowhere-zone", "--machine-id XYZ", "-n bogus", "--direct 10.0.0.0/8",
