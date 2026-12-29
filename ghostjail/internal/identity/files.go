@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -110,6 +111,30 @@ func NsswitchFilesFirst(orig string) string {
 		lines[i] = strings.Join(out, " ")
 	}
 	return strings.Join(lines, "\n")
+}
+
+// IsolatedNsswitch limits host lookups to modules that answer from inside the
+// network namespace. Others ("resolve", "mdns*", "mymachines", "wins", ...) ask
+// host daemons over Unix sockets, so their lookups would bypass the proxy.
+func IsolatedNsswitch(orig string) string {
+	lines := strings.Split(strings.TrimRight(orig, "\n"), "\n")
+	found := false
+	for i, line := range lines {
+		modules, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "hosts:")
+		if !ok {
+			continue
+		}
+		found = true
+		modules, _, _ = strings.Cut(modules, "#")
+		lines[i] = "hosts: files dns"
+		if slices.Contains(strings.Fields(modules), "myhostname") { // answers in-process
+			lines[i] = "hosts: files myhostname dns"
+		}
+	}
+	if !found {
+		lines = append(lines, "hosts: files dns")
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // RandomMachineID returns a systemd-style machine-id (32 lowercase hex).

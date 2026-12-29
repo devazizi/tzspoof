@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"syscall"
 
@@ -41,17 +41,29 @@ func runSession(s *config.Session, netOpts network.Options) (int, error) {
 			}
 		}
 	}
-	if !s.EnvOnly && !s.NoBus && !s.PrivateRun && (s.TZName != "" || s.Hostname != "") {
+	isolatedNet := s.Net != config.NetHost
+	if isolatedNet {
+		var err error
+		if s.HostSockets, err = sandbox.BoundSockets(); err != nil {
+			return 125, fmt.Errorf("list host sockets: %w", err)
+		}
+	}
+	if !s.EnvOnly && !s.NoBus && !s.PrivateRun && (s.TZName != "" || s.Hostname != "" || isolatedNet) {
 		zone := s.TZName
-		if zone == "" {
+		if zone == "" && s.Hostname != "" {
 			zone = identity.CurrentZone()
 		}
-		p, err := busproxy.New(zone, s.Hostname, s.MachineID)
+		p, err := busproxy.New(zone, s.Hostname, s.MachineID, isolatedNet)
 		if err == nil {
 			defer p.Close()
 			s.BusSocket, s.RealNames = p.Path, p.Names
-		} else if !os.IsNotExist(err) && !s.Quiet {
-			fmt.Fprintf(os.Stderr, "ghostjail: warning: system bus proxy unavailable: %v\n", err)
+		} else if !os.IsNotExist(err) {
+			if isolatedNet { // without the filter, the bus would reach the host resolver
+				s.Hide = append(s.Hide, busproxy.SystemSocket)
+			}
+			if !s.Quiet {
+				fmt.Fprintf(os.Stderr, "ghostjail: warning: system bus proxy unavailable: %v\n", err)
+			}
 		}
 	}
 	if s.Hostname != "" && len(s.RealNames) == 0 {
@@ -68,6 +80,12 @@ func runSession(s *config.Session, netOpts network.Options) (int, error) {
 	parentEnd := os.NewFile(uintptr(fds[0]), "ghostjail-ctl")
 	childEnd := os.NewFile(uintptr(fds[1]), "ghostjail-ctl-child")
 	defer parentEnd.Close()
+	session, err := sessionFile(s)
+	if err != nil {
+		childEnd.Close()
+		return 1, fmt.Errorf("prepare session: %w", err)
+	}
+	defer session.Close()
 
 	cloneFlags := uintptr(unix.CLONE_NEWUSER | unix.CLONE_NEWNS)
 	if s.Hostname != "" {
@@ -76,11 +94,14 @@ func runSession(s *config.Session, netOpts network.Options) (int, error) {
 	if s.Net != config.NetHost {
 		cloneFlags |= unix.CLONE_NEWNET
 	}
+	if s.PrivatePID {
+		cloneFlags |= unix.CLONE_NEWPID
+	}
 	uid, gid := os.Getuid(), os.Getgid()
 
 	cmd := exec.Command(self, sandbox.InitArg)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	cmd.ExtraFiles = []*os.File{childEnd}
+	cmd.ExtraFiles = []*os.File{childEnd, session}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: cloneFlags,
 		// Same IDs inside: files, prompts and permissions stay as they are.
@@ -96,12 +117,8 @@ func runSession(s *config.Session, netOpts network.Options) (int, error) {
 		cmd.SysProcAttr = nil
 	}
 
-	// Caught (not ignored) signals are reset to default in the child by
-	// execve, so the jailed command still gets Ctrl+C from the terminal
-	// while this process keeps serving its network until it exits.
-	sigs := make(chan os.Signal, 4)
-	signal.Notify(sigs, unix.SIGINT, unix.SIGQUIT, unix.SIGTERM, unix.SIGHUP)
-	defer signal.Stop(sigs)
+	sigs := sandbox.CatchSignals()
+	defer sandbox.KeepForeground()()
 
 	if err := cmd.Start(); err != nil {
 		childEnd.Close()
@@ -112,47 +129,58 @@ func runSession(s *config.Session, netOpts network.Options) (int, error) {
 	}
 	childEnd.Close()
 
-	go func() {
-		for sig := range sigs {
-			// The terminal already delivers INT/QUIT to the whole
-			// foreground process group; forward the rest.
-			if sig == unix.SIGTERM || sig == unix.SIGHUP {
-				_ = cmd.Process.Signal(sig)
-			}
-		}
-	}()
-
-	engine, err := handshake(parentEnd, s, netOpts)
-	if engine != nil {
-		defer engine.Close()
-	}
-	if err != nil {
+	abort := func(err error) (int, error) {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		return 1, err
 	}
-	return exitCode(cmd.Wait()), nil
-}
-
-// handshake sends the session, receives the tun fd and starts the engine.
-// If the child dies during setup it already printed why; the caller then
-// reports the child's own exit code.
-func handshake(f *os.File, s *config.Session, netOpts network.Options) (*network.Engine, error) {
-	c, err := net.FileConn(f)
+	c, err := net.FileConn(parentEnd)
 	if err != nil {
-		return nil, fmt.Errorf("control socket: %w", err)
+		return abort(fmt.Errorf("control socket: %w", err))
 	}
 	conn := c.(*net.UnixConn)
 	defer conn.Close()
-
-	payload, err := json.Marshal(s)
+	engine, err := handshake(conn, netOpts)
+	if engine != nil {
+		defer engine.Close()
+	}
 	if err != nil {
+		return abort(err)
+	}
+	relay := cmd.Process.Signal
+	if s.PrivatePID { // the child is the session's init, not the command
+		relay = func(sig os.Signal) error {
+			_, err := conn.Write([]byte{byte(sig.(syscall.Signal))})
+			return err
+		}
+	}
+	go sandbox.RelaySignals(sigs, relay)
+	return exitCode(cmd.Wait()), nil
+}
+
+// sessionFile returns an anonymous in-memory file holding the session. Its
+// size is unlimited, unlike a socket message, which long command lines exceed.
+func sessionFile(s *config.Session) (*os.File, error) {
+	fd, err := unix.MemfdCreate("ghostjail-session", unix.MFD_CLOEXEC)
+	if err != nil {
+		return nil, fmt.Errorf("memfd_create: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), "ghostjail-session")
+	if err := json.NewEncoder(f).Encode(s); err != nil {
+		f.Close()
 		return nil, err
 	}
-	if _, err := conn.Write(payload); err != nil {
-		return nil, nil // child exited before setup; its status tells the story
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		f.Close()
+		return nil, err
 	}
+	return f, nil
+}
 
+// handshake receives the tun fd, starts the engine and lets the command run.
+// If the child dies during setup it already printed why; the caller then
+// reports the child's own exit code.
+func handshake(conn *net.UnixConn, netOpts network.Options) (*network.Engine, error) {
 	buf := make([]byte, 64)
 	oob := make([]byte, unix.CmsgSpace(4))
 	n, oobn, _, _, err := conn.ReadMsgUnix(buf, oob)

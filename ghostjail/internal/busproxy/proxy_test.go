@@ -49,6 +49,26 @@ func TestTimedateReplies(t *testing.T) {
 	}
 }
 
+func TestHostResolverIsDenied(t *testing.T) {
+	m := call("example.org")
+	m.Headers[dbus.FieldDestination] = dbus.MakeVariant(resolver)
+	if _, ok := (&Proxy{}).reply(m); ok {
+		t.Fatal("resolver blocked in a session that shares the host network")
+	}
+	p := &Proxy{denyResolver: true}
+	if r, ok := p.reply(m); !ok || text(r, dbus.FieldErrorName) != driver+".Error.AccessDenied" {
+		t.Fatalf("resolver call was relayed: %+v", r)
+	}
+	lookup := call(resolver)
+	lookup.Headers[dbus.FieldDestination] = dbus.MakeVariant(driver)
+	if r, ok := p.reply(lookup); !ok || r.Type != dbus.TypeError {
+		t.Fatalf("resolver owner lookup was relayed: %+v", r)
+	}
+	if _, ok := p.reply(call(timedate, "Timezone")); ok {
+		t.Fatal("timedate intercepted without a spoofed zone")
+	}
+}
+
 func TestScrubPreservesNestedVariantWireTypes(t *testing.T) {
 	// NetworkManager returns nested maps, struct arrays, and empty arrays in variants.
 	type address struct {

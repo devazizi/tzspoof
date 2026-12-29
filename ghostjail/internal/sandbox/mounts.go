@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,9 @@ type scratch struct {
 	parentFD int
 	name     string
 }
+
+// maskFile is the empty scratch file that hidePath mounts over files.
+const maskFile = "mask"
 
 func newScratch() (*scratch, error) {
 	fs, err := unix.Fsopen("tmpfs", unix.FSOPEN_CLOEXEC)
@@ -52,7 +56,12 @@ func newScratch() (*scratch, error) {
 		_ = os.Remove(dir)
 		return nil, fmt.Errorf("attach scratch: %w", err)
 	}
-	return &scratch{fd: mnt, parentFD: parentFD, name: filepath.Base(dir)}, nil
+	sc := &scratch{fd: mnt, parentFD: parentFD, name: filepath.Base(dir)}
+	if err := sc.WriteFile(maskFile, "", 0o400); err != nil {
+		sc.Close()
+		return nil, err
+	}
+	return sc, nil
 }
 
 func (s *scratch) Close() {
@@ -106,14 +115,26 @@ func mountNetworkFiles(sc *scratch, s *config.Session) error {
 	if err := sc.WriteFile("etc/hosts", identity.Hosts(s.Hostname), 0o644); err != nil {
 		return err
 	}
+	generated := map[string]bool{"hosts": true}
 	if s.Net == config.NetProxy {
 		if err := sc.WriteFile("etc/resolv.conf", "nameserver "+config.TunDNSServer+"\n", 0o644); err != nil {
 			return err
 		}
+		generated["resolv.conf"] = true
+	}
+	if s.Net != config.NetHost {
+		orig, err := os.ReadFile("/etc/nsswitch.conf")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := sc.WriteFile("etc/nsswitch.conf", identity.IsolatedNsswitch(string(orig)), 0o644); err != nil {
+			return err
+		}
+		generated["nsswitch.conf"] = true
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == "hosts" || (name == "resolv.conf" && s.Net == config.NetProxy) {
+		if generated[name] {
 			continue
 		}
 		path := "etc/" + name
@@ -126,7 +147,16 @@ func mountNetworkFiles(sc *scratch, s *config.Session) error {
 			return err
 		}
 		target := fmt.Sprintf("/proc/self/fd/%d/%s", sc.fd, path)
-		if err := mountOver(int(etc.Fd()), name, true, target); err != nil {
+		err = mountOver(int(etc.Fd()), name, true, target)
+		if errors.Is(err, unix.ENOENT) {
+			// Removed since ReadDir, e.g. a package manager's temporary file.
+			flags := 0
+			if entry.IsDir() {
+				flags = unix.AT_REMOVEDIR
+			}
+			err = unix.Unlinkat(sc.fd, path, flags)
+		}
+		if err != nil {
 			return fmt.Errorf("preserve /etc/%s: %w", name, err)
 		}
 	}

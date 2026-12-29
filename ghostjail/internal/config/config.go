@@ -25,7 +25,7 @@ type Bind struct {
 	Writable bool   `json:"writable"`
 }
 
-// Session is sent from the parent to the init process over the control socket.
+// Session is sent from the parent to the init process in an inherited memfd.
 type Session struct {
 	Command []string `json:"command"`
 
@@ -43,6 +43,16 @@ type Session struct {
 	MachineID string `json:"machine_id,omitempty"`
 
 	Net string `json:"net"`
+
+	// PrivatePID runs the command in its own PID namespace with a fresh /proc,
+	// under an init process that ends the whole session with the command.
+	PrivatePID bool `json:"private_pid"`
+
+	// HostSockets are the Unix sockets to mask when Net is not host.
+	HostSockets []string `json:"host_sockets,omitempty"`
+	// AllowMounts keeps mount(2) usable for sandboxes started in the jail, at
+	// the price of host sockets created during the session being reachable.
+	AllowMounts bool `json:"allow_mounts"`
 
 	PrivateTmp bool     `json:"private_tmp"` // /tmp, /var/tmp, /dev/shm
 	PrivateRun bool     `json:"private_run"` // /run: hides host sockets (docker, D-Bus, agents)

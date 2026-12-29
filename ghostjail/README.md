@@ -3,7 +3,8 @@
 Rootless identity spoofing and network jail for Linux, in one static binary.
 It merges `tzspoof` (timezone/hostname spoofing) and `tunjail` (proxy-only
 network namespace with a kill switch). Nothing needs root: no `sudo`, no
-iptables, no veth pairs. When the session ends, nothing is left behind.
+iptables, no veth pairs. When a `--net none` or `--net proxy` session ends, all
+of its processes end with it.
 
 ```bash
 # Your own tools through the proxy, intranet direct, looking like London:
@@ -32,14 +33,23 @@ ghostjail --analysis -t ny -H desktop-7 --ro ./samples -- ./samples/unknown.bin
   The parent stays in the host namespace, so it can reach your local proxy and
   your VPN routes, and runs a userspace TCP/IP stack on that descriptor.
 - **Kill switch by construction:** `tun0` is the jail's only interface. If the
-  proxy is down, connections fail; nothing can take another route. IPv6 has no
-  route at all.
+  proxy is down, `connect()` fails with `ECONNREFUSED`; no packet can take
+  another route. IPv6 has no route at all.
+- **Host sockets are out of reach.** Unix sockets ignore network namespaces, so
+  a program behind one could act from the host network on the jail's behalf.
+  `--net none` and `--net proxy` block all of them: session bus,
+  `systemd --user`, Docker, tmux, X11 and Wayland, agents, ssh `ControlMaster`
+  (see [Host sockets](#host-sockets)).
+- **Own process list.** `--net none`, `--net proxy` and `--analysis` use a PID
+  namespace with a fresh `/proc`: the command cannot see or signal host
+  processes, or read the proxy password from ghostjail's command line. If
+  ghostjail dies, the kernel ends the whole session.
 - **Host loopback is not reachable** from the jail (its `127.0.0.1` is its
   own), unlike tunjail, whose DNAT exposed every host loopback port.
 - Identity files are replaced with the new mount API (`open_tree`/`move_mount`):
   a symlinked `/etc/localtime` stays a symlink and the real zone files are
   never overlaid.
-- The jailed command runs as your UID with **no capabilities** and
+- The jailed command runs as your UID (root included) with **no capabilities** and
   `no_new_privs`, so `sudo`, `su` and setuid/file-capability binaries cannot
   gain privileges.
 
@@ -58,7 +68,9 @@ make PREFIX=~/.local install
 ```
 
 The integration tests run `../bin/ghostjail` inside a throwaway namespace with a
-fake `/etc` and only use local servers; they do not touch the real network.
+fake `/etc` and a private network namespace with one dummy interface; they do
+not touch the real network. They also work inside a ghostjail session if that
+one was started with `--allow-mounts` or `--net host`.
 
 Only `../bin/ghostjail` needs to be distributed. A C compiler is needed at build
 time; the shared library is embedded and extracted into a private per-session
@@ -84,14 +96,16 @@ ghostjail tzspoof [OPTIONS] ZONE [OPTIONS] [--] [COMMAND [ARGS...]]
 | `-x, --proxy URL` | Upstream: `socks5://`, `http://`, `ss://`, `socks4://`, `direct://` (no proxy, but jailed and logged), `reject://` (refuse all, log attempts). Default `socks5://127.0.0.1:2080` |
 | `--direct CIDR` | Dial these destinations directly from the host network (VPN/intranet). `private` = RFC 1918 ranges. Repeatable |
 | `--dns URL` | `https://IP/dns-query` or `udp://IP:53`, repeatable in priority order. Default DoH: `https://1.1.1.1/dns-query`, `https://8.8.8.8/dns-query`. `off` disables |
-| `-l, --log FILE` | JSON-lines log of every TCP/UDP connection and DNS query |
+| `-l, --log FILE` | JSON-lines log of every TCP/UDP connection and DNS query. New files are created with mode 0600 |
 | `--private-tmp` | Empty `/tmp`, `/var/tmp` and `/dev/shm` (shared memory is an IPC channel to host processes) |
 | `--private-run` | Empty `/run`: hides every host socket (`docker.sock`, system/session D-Bus, ssh/gpg agents, systemd) |
 | `--tmp-home` | Empty `$HOME` (hides `~/.ssh`, `~/.kube`, browser profiles, shell history) |
-| `--hide PATH` | Mask a file or directory. Repeatable |
-| `--ro PATH`, `--rw PATH` | Expose a host path at the same location, even under a hidden `$HOME`/`/tmp` |
+| `--hide PATH` | Mask a file or directory; for a symlink, its target. Repeatable |
+| `--ro PATH`, `--rw PATH` | Expose a host path at the same location, even under a hidden `$HOME`/`/tmp`. `--rw` includes the sockets below it |
 | `--clean-env` | Minimal environment (`PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LANGUAGE LC_*`), no `GHOSTJAIL*`/`TZ` markers |
-| `--no-preload` | Disable the embedded libc hooks |
+| `--allow-mounts` | With `--net none`/`proxy`: let programs mount filesystems, e.g. `bwrap`, Flatpak or a nested ghostjail. See [Host sockets](#host-sockets) |
+| `--host-pid` | Keep the host's process list with `--net none`/`proxy`. Background processes then outlive the session, without network. Needed in containers that restrict mounting `/proc` |
+| `--no-preload` | Disable the embedded libc hooks; an `LD_PRELOAD` you set yourself stays |
 | `--no-bus` | Disable timezone/hostname filtering on the system bus |
 | `--hide-logs` | Mask `/var/log` and `/run/log` |
 | `--env-only` | Timezone environment/preload mode without namespaces; cannot combine with isolation options |
@@ -106,6 +120,47 @@ if signal N killed the command. Invalid arguments return `2` in `ghostjail`
 and `1` in `tzspoof` or `ghostjail tzspoof`. Other exit codes include `125`
 for jail setup failure, `126` when the command cannot execute, and `127`
 when the command is missing.
+
+### Host sockets
+
+With `--net none` and `--net proxy`, the command cannot connect to Unix sockets
+created outside the session. `--rw` exposes a single socket, or all sockets
+below a directory, again:
+
+```bash
+P=socks5://127.0.0.1:2080
+ghostjail -x $P --rw "$SSH_AUTH_SOCK" -- git fetch                   # ssh keys from your agent
+ghostjail -x $P --rw "$XDG_RUNTIME_DIR/bus" -- gh auth status        # keyring, notifications
+ghostjail -x $P --rw "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" -- firefox  # Wayland
+ghostjail -x $P --rw /tmp/.X11-unix/X0 --ro "${XAUTHORITY:-$HOME/.Xauthority}" -- xterm  # X11
+```
+
+Some sockets open a way around the proxy: anything on the session bus can ask
+`systemd --user` to start a process outside the jail, `docker.sock` starts
+containers with their own network, and an X11 client can type into your other
+windows. Expose those only to software you trust.
+
+How it works:
+
+- Sockets that exist at the start are masked, and `/run/user/UID` is empty. The
+  jail can neither use nor replace them.
+- Landlock (ABI 9 or later) makes the kernel refuse every other host socket,
+  including those created later. Older kernels print a warning: there, sockets
+  that the host creates during the session are reachable, except below
+  `/run/user/UID` or with `--private-run`/`--private-tmp`. A nested session on
+  such a kernel finds host sockets only in `/run`, `/tmp/.X11-unix` and
+  `/tmp/tmux-*`.
+- Landlock also forbids mounts. Programs that build their own sandbox (`bwrap`,
+  Flatpak, a nested ghostjail) need `--allow-mounts`, which has the same gap as
+  an older kernel.
+
+Two exceptions stay reachable: the system bus, and the user databases of
+`systemd-userdbd`, SSSD and nslcd, without which some users have no name.
+
+`/etc/nsswitch.conf` lists only `files`, `myhostname` and `dns` for hosts in
+these sessions, so name lookups use the jail's own resolver. The system bus
+stays available through the filtering proxy, which refuses
+`org.freedesktop.resolve1`. `--no-bus` removes that filter.
 
 ### Faster DNS with UDP port 53
 
@@ -128,6 +183,10 @@ ghostjail -x socks5://127.0.0.1:2080 \
 `--direct 1.1.1.1/32` bypasses the proxy for that IP (all ports); DNS then
 uses unencrypted UDP from the host network. Other destinations still follow
 the proxy policy. There is no automatic direct fallback.
+
+Answers are cached for their TTL, at most ten minutes. An answer larger than
+the client accepts over UDP (512 bytes without EDNS) is sent truncated, and the
+client repeats the query over TCP.
 
 UDP replies time out after two seconds (proxy association setup can take
 longer). Repeat `--dns` to configure another UDP server or a DoH fallback.
@@ -201,15 +260,17 @@ ghostjail --analysis -t europe/berlin -H WS-4471 \
   `/run` (no Docker socket, D-Bus or agent sockets), no `sudo`, and none of
   your environment variables.
 - **Unix sockets ignore network namespaces, and your supplementary groups stay
-  effective inside the user namespace.** Without `--private-run`, a jailed
-  process in the `docker` group can use `/run/docker.sock`, which is root on
-  the host. Never run untrusted code without `--analysis` or `--private-run`.
+  effective inside the user namespace.** With `--net host`, a jailed process in
+  the `docker` group can use `/run/docker.sock`, which is root on the host.
+  Never run untrusted code without `--analysis` or `--private-run`.
 
 **Limits.** This is a shared-kernel sandbox, like containers. It is suitable
 for triage of Linux binaries; anything you suspect is actual malware (kernel
-exploits, VM-aware payloads) belongs in a virtual machine. The jail also does
-not isolate processes (`/proc` shows host processes), IPC or seccomp-filter
-syscalls.
+exploits, VM-aware payloads) belongs in a virtual machine. The jail does not
+isolate System V IPC or filter syscalls. A jailed process can still signal its
+own process group, which includes ghostjail and the script or pipeline that
+started it. With `--net host` (without `--analysis`) it also sees and can
+signal your other processes.
 
 ### Other limits
 
@@ -230,10 +291,19 @@ syscalls.
   In-place edits remain visible. Start a new session to pick up additions,
   removals or replacements of top-level entries, including a host resolver
   file replaced while using `-H --net host`.
+- A connection is accepted once the proxy reports success, so `connect()` takes
+  as long as the proxy does, up to 30 seconds. Every failure looks like
+  `ECONNREFUSED`; `--log` has the reason. Shadowsocks does not report whether
+  the destination was reached.
 - DNS answers include AAAA records but the jail has no IPv6 route; programs
   fall back to IPv4.
 - `--hide` and `--tmp-home` mask paths, but an already open file descriptor
   passed in from outside stays usable.
+- The embedded library is extracted to `$TMPDIR` or `/tmp`. If that is mounted
+  `noexec`, `$XDG_RUNTIME_DIR` and `~/.cache` are tried next; if none works, the
+  hooks are disabled with a warning.
+- Hostname scrubbing on the system bus leaves path components alone, so
+  `/home/NAME` keeps working when your user and host names are the same.
 - The embedded `libtzspoof.so` (loaded unless `--no-preload`) reports files owned by the
   overflow UID (65534, i.e. host root inside the user namespace) as UID 0, so
   tools like `ssh` accept root-owned config files.

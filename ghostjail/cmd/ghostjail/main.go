@@ -39,6 +39,8 @@ NETWORK:
   -n, --net MODE          host | none | proxy  (default: proxy if --proxy is set, else host)
   -x, --proxy URL         upstream for --net proxy: socks5://H:P, http://H:P, ss://..., direct://, reject://
                           (default socks5://127.0.0.1:2080). The jail has no other route: kill switch.
+                          With none and proxy, host processes and Unix sockets (session bus, Docker,
+                          X11/Wayland, tmux, agents) are out of reach too; --rw SOCKET exposes one again
       --direct CIDR       dial CIDR directly from the host network (VPN/intranet); repeatable.
                           "private" = 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
       --dns URL           DNS endpoint: https://IP/dns-query or udp://IP:53; repeatable
@@ -55,6 +57,10 @@ FILESYSTEM:
       --ro PATH           expose PATH read-only (even under a hidden $HOME/tmp); repeatable
       --rw PATH           expose PATH read-write; repeatable
       --clean-env         start with a minimal environment (PATH, HOME, USER, SHELL, TERM, LANG, LC_*)
+      --allow-mounts      with --net none/proxy: let programs mount filesystems (bwrap, Flatpak, a
+                          nested ghostjail); sockets the host creates later are then reachable
+      --host-pid          keep the host's process list with --net none/proxy; background processes
+                          then outlive the session
       --no-preload        disable the embedded libc compatibility hooks
       --no-bus            disable system D-Bus timezone/hostname filtering
       --hide-logs         mask /var/log and /run/log
@@ -62,7 +68,7 @@ FILESYSTEM:
 
 PRESETS:
       --analysis          for unknown software: --net none (unless --proxy/--net given),
-                          --private-tmp, --private-run, --tmp-home, random --machine-id,
+                          private process list, --private-tmp, --private-run, --tmp-home, random --machine-id,
                           --clean-env, --no-preload
 
 OTHER:
@@ -141,7 +147,7 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		tz, hostname, machineID, netMode, proxyURL, logFile                   string
 		direct, hide, roBinds, rwBinds, dns                                   []string
 		privateTmp, privateRun, tmpHome, analysis, quiet, cleanEnv, noPreload bool
-		noBus, hideLogs, envOnly                                              bool
+		noBus, hideLogs, envOnly, hostPID, allowMounts                        bool
 	)
 	fs := pflag.NewFlagSet("ghostjail", pflag.ContinueOnError)
 	fs.SetInterspersed(false) // everything after the command belongs to it
@@ -165,6 +171,8 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 	fs.BoolVar(&noBus, "no-bus", false, "")
 	fs.BoolVar(&hideLogs, "hide-logs", false, "")
 	fs.BoolVar(&envOnly, "env-only", false, "")
+	fs.BoolVar(&hostPID, "host-pid", false, "")
+	fs.BoolVar(&allowMounts, "allow-mounts", false, "")
 	fs.BoolVar(&analysis, "analysis", false, "")
 	fs.BoolVarP(&quiet, "quiet", "q", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -271,7 +279,10 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 	if envOnly && (s.Net != config.NetHost || s.Hostname != "" || s.MachineID != "" || s.PrivateTmp || s.PrivateRun || s.TmpHome || hideLogs || len(hide)+len(roBinds)+len(rwBinds) > 0) {
 		return nil, o, fmt.Errorf("--env-only cannot be combined with namespace or filesystem isolation options")
 	}
-	s.NoBus, s.HideLogs, s.EnvOnly, s.NoPreload = noBus, hideLogs, envOnly, noPreload
+	// Sessions that share the host network keep the host's process list, so a
+	// program started there may go to the background and outlive the session.
+	s.PrivatePID = !hostPID && !envOnly && (analysis || s.Net != config.NetHost)
+	s.NoBus, s.HideLogs, s.EnvOnly, s.NoPreload, s.AllowMounts = noBus, hideLogs, envOnly, noPreload, allowMounts
 
 	home := os.Getenv("HOME")
 	for _, h := range hide {

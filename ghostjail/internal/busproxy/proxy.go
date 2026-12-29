@@ -27,6 +27,7 @@ const (
 	SystemSocket = "/run/dbus/system_bus_socket"
 	timedate     = "org.freedesktop.timedate1"
 	timedatePath = "/org/freedesktop/timedate1"
+	resolver     = "org.freedesktop.resolve1"
 	owner        = ":1.4242424"
 	driver       = "org.freedesktop.DBus"
 	properties   = driver + ".Properties"
@@ -40,6 +41,7 @@ type Proxy struct {
 	Names          []string
 	zone, hostname string
 	machineID      string
+	denyResolver   bool // the resolver daemon would look names up from the host network
 	listener       *net.UnixListener
 	mu             sync.Mutex
 	peers          map[*net.UnixConn]bool
@@ -50,7 +52,7 @@ type Proxy struct {
 
 // New creates a private proxy socket. Missing system buses are optional;
 // other setup errors are returned so callers can report degraded spoofing.
-func New(zone, hostname, machineID string) (*Proxy, error) {
+func New(zone, hostname, machineID string, denyResolver bool) (*Proxy, error) {
 	if _, err := os.Stat(SystemSocket); err != nil {
 		return nil, err
 	}
@@ -58,8 +60,10 @@ func New(zone, hostname, machineID string) (*Proxy, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Proxy{Path: filepath.Join(dir, "bus"), zone: zone, hostname: hostname, machineID: machineID, peers: make(map[*net.UnixConn]bool)}
-	p.Names = Hostnames()
+	p := &Proxy{Path: filepath.Join(dir, "bus"), zone: zone, hostname: hostname, machineID: machineID, denyResolver: denyResolver, peers: make(map[*net.UnixConn]bool)}
+	if hostname != "" {
+		p.Names = Hostnames()
+	}
 	p.listener, err = net.ListenUnix("unix", &net.UnixAddr{Name: p.Path, Net: "unix"})
 	if err != nil {
 		os.RemoveAll(dir)
@@ -371,7 +375,7 @@ func (p *Proxy) handle(c *net.UnixConn) {
 }
 
 func (p *Proxy) reply(m *dbus.Message) (*dbus.Message, bool) {
-	if m.Type != dbus.TypeMethodCall || p.zone == "" {
+	if m.Type != dbus.TypeMethodCall {
 		return nil, false
 	}
 	dest, member, iface := text(m, dbus.FieldDestination), text(m, dbus.FieldMember), text(m, dbus.FieldInterface)
@@ -386,6 +390,11 @@ func (p *Proxy) reply(m *dbus.Message) (*dbus.Message, bool) {
 		return ""
 	}
 	switch {
+	case p.denyResolver && (dest == resolver || dest == driver && arg(0) == resolver):
+		sender = driver
+		errName, errText = "AccessDenied", "Access denied: the host resolver is not available in this session"
+	case p.zone == "":
+		return nil, false
 	case dest == driver && arg(0) == timedate:
 		sender = driver
 		switch member {

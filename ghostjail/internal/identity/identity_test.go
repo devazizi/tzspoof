@@ -58,6 +58,18 @@ func TestNsswitchFilesFirst(t *testing.T) {
 	}
 }
 
+func TestIsolatedNsswitch(t *testing.T) {
+	for in, want := range map[string]string{
+		"passwd: files\nhosts: mymachines mdns_minimal [NOTFOUND=return] resolve [!UNAVAIL=return] files myhostname dns\ngroup: files\n": "passwd: files\nhosts: files myhostname dns\ngroup: files\n",
+		"hosts: files resolve # myhostname": "hosts: files dns\n",
+		"passwd: files\n":                   "passwd: files\nhosts: files dns\n",
+	} {
+		if got := IsolatedNsswitch(in); got != want {
+			t.Errorf("IsolatedNsswitch(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestHosts(t *testing.T) {
 	base := "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n"
 	for name, want := range map[string]string{"": base, "box": base + "127.0.1.1\tbox\n"} {
