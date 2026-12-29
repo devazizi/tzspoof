@@ -11,6 +11,7 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
 
 	"github.com/xjasonlyu/tun2socks/v2/core"
+	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
 	"github.com/xjasonlyu/tun2socks/v2/core/device/fdbased"
 	"github.com/xjasonlyu/tun2socks/v2/log"
 	"github.com/xjasonlyu/tun2socks/v2/proxy"
@@ -40,6 +41,22 @@ type Options struct {
 type Engine struct {
 	stack  *stack.Stack
 	tunnel *tunnel.Tunnel
+}
+
+// transportHandler answers UDP DNS itself and leaves the rest to the tunnel.
+// The tunnel keeps two 64 KiB buffers per UDP client socket for a minute, and
+// most stub resolvers open a new socket for every lookup.
+type transportHandler struct {
+	adapter.TransportHandler
+	dns *Resolver // nil: DNS is relayed like other traffic
+}
+
+func (h transportHandler) HandleUDP(c adapter.UDPConn) {
+	if h.dns != nil && c.ID().LocalPort == 53 {
+		go h.dns.serveUDP(c)
+		return
+	}
+	h.TransportHandler.HandleUDP(c)
 }
 
 // ParseProxy parses an upstream URL; a bare host:port means socks5.
@@ -94,7 +111,7 @@ func Start(tunFD int, o Options) (*Engine, error) {
 	}
 	t := tunnel.New(router, statistic.DefaultManager)
 	t.ProcessAsync()
-	st, err := core.CreateStack(&core.Config{LinkEndpoint: dev, TransportHandler: t})
+	st, err := core.CreateStack(&core.Config{LinkEndpoint: dev, TransportHandler: transportHandler{t, router.dns}})
 	if err != nil {
 		t.Close()
 		dev.Close()

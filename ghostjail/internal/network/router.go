@@ -57,10 +57,7 @@ func (r *Router) DialContext(ctx context.Context, m *M.Metadata) (net.Conn, erro
 	return r.pick(m.DstIP).DialContext(ctx, m)
 }
 
-// DialUDP handles UDP; :53 is answered by the resolver.
+// DialUDP handles UDP. With a resolver, transportHandler answers :53 first.
 func (r *Router) DialUDP(m *M.Metadata) (net.PacketConn, error) {
-	if m.DstPort == 53 && r.dns != nil {
-		return r.dns.packetConn(m), nil
-	}
 	return r.pick(m.DstIP).DialUDP(m)
 }
