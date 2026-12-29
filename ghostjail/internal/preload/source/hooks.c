@@ -17,6 +17,7 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <sched.h>
 
 /* Forward declarations for legacy glibc stat functions if headers omit them */
 int __xstat(int ver, const char *path, struct stat *statbuf);
@@ -93,10 +94,22 @@ static void detect_userns(void) {
     }
 }
 
+static int init_state = 0; /* 0: uninit, 1: initializing, 2: ready */
+static __thread int initializing_here = 0;
+
 static void init_hooks(void) {
-    static int initialized = 0;
-    if (initialized) return;
-    initialized = 1;
+    if (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 2) return;
+    if (initializing_here) return;
+
+    int expected = 0;
+    if (!__atomic_compare_exchange_n(&init_state, &expected, 1, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&init_state, __ATOMIC_ACQUIRE) == 1) {
+            sched_yield();
+        }
+        return;
+    }
+    initializing_here = 1;
 
     if (!real_readlink)       real_readlink       = dlsym(RTLD_NEXT, "readlink");
     if (!real_readlink_chk)   real_readlink_chk   = dlsym(RTLD_NEXT, "__readlink_chk");
@@ -129,6 +142,28 @@ static void init_hooks(void) {
     if (!real_statx)          real_statx          = dlsym(RTLD_NEXT, "statx");
 
     detect_userns();
+    initializing_here = 0;
+    __atomic_store_n(&init_state, 2, __ATOMIC_RELEASE);
+}
+
+/* Check the path before calling getenv() so hot open/stat calls skip environ scans. */
+static inline const char *redirect_localtime(const char *pathname) {
+    if (pathname && pathname[0] == '/' && strcmp(pathname, "/etc/localtime") == 0) {
+        const char *target = getenv("TZSPOOF_TARGET_PATH");
+        if (target && *target) return target;
+    }
+    return pathname;
+}
+
+static inline const char *maybe_redirect_at(int *dirfd, const char *pathname, int nofollow) {
+    if (!nofollow && pathname && pathname[0] == '/' && strcmp(pathname, "/etc/localtime") == 0) {
+        const char *target = getenv("TZSPOOF_TARGET_PATH");
+        if (target && *target) {
+            *dirfd = AT_FDCWD;
+            return target;
+        }
+    }
+    return pathname;
 }
 
 static inline void fix_stat_buf(struct stat *buf) {
@@ -219,9 +254,8 @@ int open(const char *pathname, int flags, ...) {
         va_end(args);
     }
 
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & O_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
+    if (!(flags & O_NOFOLLOW)) {
+        pathname = redirect_localtime(pathname);
     }
 
     return real_open ? real_open(pathname, flags, mode) : -1;
@@ -238,9 +272,8 @@ int open64(const char *pathname, int flags, ...) {
         va_end(args);
     }
 
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & O_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
+    if (!(flags & O_NOFOLLOW)) {
+        pathname = redirect_localtime(pathname);
     }
 
     return real_open64 ? real_open64(pathname, flags, mode) : -1;
@@ -257,11 +290,7 @@ int openat(int dirfd, const char *pathname, int flags, ...) {
         va_end(args);
     }
 
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & O_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & O_NOFOLLOW);
 
     return real_openat ? real_openat(dirfd, pathname, flags, mode) : -1;
 }
@@ -277,11 +306,7 @@ int openat64(int dirfd, const char *pathname, int flags, ...) {
         va_end(args);
     }
 
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & O_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & O_NOFOLLOW);
 
     return real_openat64 ? real_openat64(dirfd, pathname, flags, mode) : -1;
 }
@@ -289,10 +314,7 @@ int openat64(int dirfd, const char *pathname, int flags, ...) {
 /* Stat hooks to redirect /etc/localtime and fix UID/GID in user namespaces */
 int stat(const char *pathname, struct stat *buf) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-    }
+    pathname = redirect_localtime(pathname);
     int res = real_stat ? real_stat(pathname, buf) : -1;
     if (res == 0) fix_stat_buf(buf);
     return res;
@@ -300,10 +322,7 @@ int stat(const char *pathname, struct stat *buf) {
 
 int stat64(const char *pathname, struct stat64 *buf) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-    }
+    pathname = redirect_localtime(pathname);
     int res = real_stat64 ? real_stat64(pathname, buf) : -1;
     if (res == 0) fix_stat64_buf(buf);
     return res;
@@ -339,11 +358,7 @@ int fstat64(int fd, struct stat64 *buf) {
 
 int fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & AT_SYMLINK_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & AT_SYMLINK_NOFOLLOW);
     int res = real_fstatat ? real_fstatat(dirfd, pathname, buf, flags) : -1;
     if (res == 0) fix_stat_buf(buf);
     return res;
@@ -351,11 +366,7 @@ int fstatat(int dirfd, const char *pathname, struct stat *buf, int flags) {
 
 int fstatat64(int dirfd, const char *pathname, struct stat64 *buf, int flags) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & AT_SYMLINK_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & AT_SYMLINK_NOFOLLOW);
     int res = real_fstatat64 ? real_fstatat64(dirfd, pathname, buf, flags) : -1;
     if (res == 0) fix_stat64_buf(buf);
     return res;
@@ -363,10 +374,7 @@ int fstatat64(int dirfd, const char *pathname, struct stat64 *buf, int flags) {
 
 int __xstat(int ver, const char *pathname, struct stat *buf) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-    }
+    pathname = redirect_localtime(pathname);
     int res = real_xstat ? real_xstat(ver, pathname, buf) : -1;
     if (res == 0) fix_stat_buf(buf);
     return res;
@@ -374,10 +382,7 @@ int __xstat(int ver, const char *pathname, struct stat *buf) {
 
 int __xstat64(int ver, const char *pathname, struct stat64 *buf) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-    }
+    pathname = redirect_localtime(pathname);
     int res = real_xstat64 ? real_xstat64(ver, pathname, buf) : -1;
     if (res == 0) fix_stat64_buf(buf);
     return res;
@@ -413,11 +418,7 @@ int __fxstat64(int ver, int fd, struct stat64 *buf) {
 
 int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *buf, int flags) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & AT_SYMLINK_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & AT_SYMLINK_NOFOLLOW);
     int res = real_fxstatat ? real_fxstatat(ver, dirfd, pathname, buf, flags) : -1;
     if (res == 0) fix_stat_buf(buf);
     return res;
@@ -425,11 +426,7 @@ int __fxstatat(int ver, int dirfd, const char *pathname, struct stat *buf, int f
 
 int __fxstatat64(int ver, int dirfd, const char *pathname, struct stat64 *buf, int flags) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & AT_SYMLINK_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & AT_SYMLINK_NOFOLLOW);
     int res = real_fxstatat64 ? real_fxstatat64(ver, dirfd, pathname, buf, flags) : -1;
     if (res == 0) fix_stat64_buf(buf);
     return res;
@@ -450,9 +447,13 @@ struct tzspoof_timezone {
 static int (*real_gettimeofday)(void *, void *) = NULL;
 
 int gettimeofday(void *restrict tv, void *restrict tzp) {
-    if (!real_gettimeofday) real_gettimeofday = (int (*)(void *, void *))dlsym(RTLD_NEXT, "gettimeofday");
-    if (!real_gettimeofday) return -1;
-    int res = real_gettimeofday(tv, tzp);
+    int (*fn)(void *, void *) = __atomic_load_n(&real_gettimeofday, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (int (*)(void *, void *))dlsym(RTLD_NEXT, "gettimeofday");
+        __atomic_store_n(&real_gettimeofday, fn, __ATOMIC_RELEASE);
+    }
+    if (!fn) return -1;
+    int res = fn(tv, tzp);
     struct tzspoof_timezone *tz = tzp;
     if (res == 0 && tz && tz->tz_minuteswest != 0 && getenv("TZSPOOF_TARGET_PATH")) {
         time_t now = time(NULL);
@@ -467,11 +468,7 @@ int gettimeofday(void *restrict tv, void *restrict tzp) {
 
 int statx(int dirfd, const char *pathname, int flags, unsigned int mask, struct statx *buf) {
     init_hooks();
-    const char *target = getenv("TZSPOOF_TARGET_PATH");
-    if (target && !(flags & AT_SYMLINK_NOFOLLOW) && pathname && strcmp(pathname, "/etc/localtime") == 0) {
-        pathname = target;
-        dirfd = AT_FDCWD;
-    }
+    pathname = maybe_redirect_at(&dirfd, pathname, flags & AT_SYMLINK_NOFOLLOW);
     int res = real_statx ? real_statx(dirfd, pathname, flags, mask, buf) : -1;
     if (res == 0) fix_statx_buf(buf);
     return res;
