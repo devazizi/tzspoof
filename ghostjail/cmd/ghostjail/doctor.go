@@ -134,20 +134,8 @@ func checkBarrier(r *report, s *config.Session) {
 	default:
 		r.ok("barrier", "the kernel also blocks sockets created during the session")
 	}
-	var blocked []string
-	for _, h := range hostServices {
-		binds, err := h.find()
-		if err != nil {
-			continue
-		}
-		if sandbox.Allows(s, binds[0].Path) {
-			r.warn("allowed", "%s can be used from the session", h.name)
-		} else {
-			blocked = append(blocked, h.name)
-		}
-	}
-	if len(blocked) > 0 {
-		r.line("info", "blocked", "%s (if a program needs one: --allow NAME)", strings.Join(blocked, ", "))
+	if s.HostRun {
+		r.warn("runtime", "--host-run: /run/user/%d is exposed (session bus can bypass the proxy)", os.Getuid())
 	}
 }
 

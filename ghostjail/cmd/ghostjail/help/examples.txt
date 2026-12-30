@@ -6,9 +6,6 @@ EVERYDAY WORK
   # Better in a profile: other users can see your command lines
   {cmd} -x 'http://user:p%40ss@proxy.example.com:3128' -- curl https://example.com
 
-  # git over ssh, with the keys in your running agent
-  {cmd} -x socks5://127.0.0.1:2080 --allow ssh-agent -- git fetch
-
   # kubectl: one cluster network directly, everything else through the proxy
   {cmd} -x socks5://127.0.0.1:2080 --direct 10.20.0.0/16 -- kubectl get nodes
 
@@ -35,9 +32,6 @@ TIMEZONE AND NAME
 OFFLINE
   # Does the build work without downloading anything?
   {cmd} -n none -- make
-
-  # Open a document that must not load anything from the internet
-  {cmd} -n none --allow wayland,x11 -- libreoffice report.odt
 
 WATCH WHAT A PROGRAM CONNECTS TO
   # Let it connect normally and log every connection and DNS query

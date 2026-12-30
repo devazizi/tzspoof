@@ -62,6 +62,7 @@ type Session struct {
 
 	PrivateTmp bool     `json:"private_tmp"` // /tmp, /var/tmp, /dev/shm
 	PrivateRun bool     `json:"private_run"` // /run: hides host sockets (docker, D-Bus, agents)
+	HostRun    bool     `json:"host_run"`    // keep /run/user/UID visible in isolated network sessions
 	TmpHome    bool     `json:"tmp_home"`
 	Hide       []string `json:"hide,omitempty"` // absolute paths to mask
 	Binds      []Bind   `json:"binds,omitempty"`
@@ -70,9 +71,7 @@ type Session struct {
 	// CleanEnv starts the command with a minimal environment instead of
 	// inheriting the caller's (tokens, agent sockets, KUBECONFIG, ...).
 	CleanEnv bool `json:"clean_env"`
-	// KeepEnv are variables that CleanEnv keeps in addition.
-	KeepEnv []string `json:"keep_env,omitempty"`
-	Quiet   bool     `json:"quiet"`
+	Quiet    bool `json:"quiet"`
 }
 
 // ProfileDir holds the user's profiles. Isolated sessions do not see it: a

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -227,7 +226,7 @@ func build(s *config.Session) (int, error) {
 		}
 	}
 	if s.Net != config.NetHost {
-		if err := hideHostServices(sc); err != nil {
+		if err := hideHostServices(sc, s); err != nil {
 			return -1, err
 		}
 	}
@@ -417,7 +416,7 @@ func buildEnv(s *config.Session) []string {
 		if drop[k] || strings.HasPrefix(k, "GHOSTJAIL") || strings.HasPrefix(k, "TZSPOOF") {
 			continue
 		}
-		if s.CleanEnv && !cleanEnvKeep[k] && !strings.HasPrefix(k, "LC_") && !slices.Contains(s.KeepEnv, k) {
+		if s.CleanEnv && !cleanEnvKeep[k] && !strings.HasPrefix(k, "LC_") {
 			continue
 		}
 		if _, overridden := set[k]; overridden {

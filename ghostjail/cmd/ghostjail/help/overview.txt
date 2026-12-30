@@ -23,9 +23,6 @@ EXAMPLES:
   # One program without any network
   {cmd} -n none -- python3 script.py
 
-  # A browser through the proxy, with access to your screen and sound
-  {cmd} -x socks5://127.0.0.1:2080 --allow wayland,audio -- firefox
-
   # An unknown program: offline, with an empty home directory
   {cmd} --analysis --ro ./sample -- ./sample/run
 
@@ -58,8 +55,8 @@ NETWORK:
   -l, --log FILE        log every connection and DNS query as JSON lines
 
 HOST SERVICES (blocked with --net none and proxy):
-      --allow NAME      let the session use ssh-agent, gpg-agent, wayland, x11,
-                        audio or session-bus; repeatable or comma-separated
+      --host-run        keep /run/user/UID visible (Wayland, audio, agents;
+                        session bus can bypass the proxy)
       --allow-mounts    let programs mount filesystems: Flatpak, bwrap, or
                         ghostjail inside ghostjail. Weakens the socket barrier
       --host-pid        keep the host's process list; background processes then

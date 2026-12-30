@@ -18,7 +18,7 @@ var helpTopics = []struct{ name, summary string }{
 	{"profiles", "save your options in a file"},
 	{"network", "proxy URLs, --direct, the kill switch and the log"},
 	{"dns", "choose DNS servers"},
-	{"services", "use your desktop, sound, SSH agent or Docker (--allow)"},
+	{"services", "host sockets, Docker and nested sandboxes"},
 	{"files", "hide files, or show only some"},
 	{"analysis", "run programs that you do not trust"},
 	{"identity", "timezone, hostname and machine-id"},

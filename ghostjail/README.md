@@ -109,10 +109,10 @@ called `help`, write `ghostjail -- help`.
 | `--private-run` | Empty `/run`: hides every host socket (`docker.sock`, system/session D-Bus, ssh/gpg agents, systemd) |
 | `--tmp-home` | Empty `$HOME` (hides `~/.ssh`, `~/.kube`, browser profiles, shell history) |
 | `--hide PATH` | Mask a file or directory; for a symlink, its target. Repeatable |
-| `--allow NAME` | Expose a host service to `--net none`/`proxy` sessions: `ssh-agent`, `gpg-agent`, `wayland`, `x11`, `audio`, `session-bus`. Repeatable or comma-separated. See [Host sockets](#host-sockets) |
 | `--ro PATH`, `--rw PATH` | Expose a host path at the same location, even under a hidden `$HOME`/`/tmp`. `--rw` includes the sockets below it |
-| `--clean-env` | Minimal environment (`PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LANGUAGE LC_*`), no `GHOSTJAIL*`/`TZ` markers. `--allow` keeps the variables its service needs |
+| `--clean-env` | Minimal environment (`PATH HOME USER LOGNAME SHELL TERM COLORTERM LANG LANGUAGE LC_*`), no `GHOSTJAIL*`/`TZ` markers |
 | `--allow-mounts` | With `--net none`/`proxy`: let programs mount filesystems, e.g. `bwrap`, Flatpak or a nested ghostjail. See [Host sockets](#host-sockets) |
+| `--host-run` | Keep `/run/user/UID` visible with `--net none`/`proxy` (Wayland, audio, agents, session bus). Host DNS, MAC, container sockets, X11, tmux, and `~/.config/ghostjail` stay blocked; cannot combine with `--private-run` or `--env-only`. See [Host sockets](#host-sockets) |
 | `--host-pid` | Keep the host's process list with `--net none`/`proxy`. Background processes then outlive the session, without network. Needed in containers that restrict mounting `/proc` |
 | `--no-preload` | Disable the embedded libc hooks; an `LD_PRELOAD` you set yourself stays |
 | `--no-bus` | Disable timezone/hostname filtering on the system bus |
@@ -141,7 +141,6 @@ cat > ~/.config/ghostjail/work.conf <<'END'
 --proxy socks5://127.0.0.1:2080
 --direct private
 --dns https://8.8.8.8/dns-query
---allow ssh-agent,wayland
 END
 chmod 600 ~/.config/ghostjail/work.conf
 
@@ -154,7 +153,7 @@ ghostjail -p work -H box -- firefox     # with one more option
 - `#` starts a comment, at the start of a line or after a space. Put a value
   that contains ` #` in quotes.
 - Options on the command line win over the profile. Repeatable ones (`--direct`,
-  `--dns`, `--hide`, `--ro`, `--rw`, `--allow`) add up, with the profile's first.
+  `--dns`, `--hide`, `--ro`, `--rw`) add up, with the profile's first.
   `--private-tmp=false` switches off an option without a value.
 - A profile cannot contain a command or another profile.
 - `--net none` and `--net proxy` sessions see `~/.config/ghostjail` as empty,
@@ -168,9 +167,6 @@ the inside, and exits with `1` if something is wrong:
 ```console
 $ ghostjail doctor -p work
 ok    barrier     the kernel also blocks sockets created during the session
-warn  allowed     ssh-agent can be used from the session
-warn  allowed     wayland can be used from the session
-info  blocked     x11, audio, session-bus (if a program needs one: --allow NAME)
 FAIL  proxy       socks5://127.0.0.1:2080 is not reachable: dial tcp 127.0.0.1:2080: connect: connection refused
 ...
 ```
@@ -187,25 +183,20 @@ connections.
 ### Host sockets
 
 With `--net none` and `--net proxy`, the command cannot connect to Unix sockets
-created outside the session. `--allow` exposes a common service again, and
-`--rw` any other socket, or all sockets below a directory:
+created outside the session. `--rw` exposes a specific socket, or all sockets
+below a directory; `--host-run` keeps `/run/user/UID` visible as-is:
 
 ```bash
 P=socks5://127.0.0.1:2080
-ghostjail -x $P --allow ssh-agent -- git fetch          # ssh keys from your agent
-ghostjail -x $P --allow session-bus -- gh auth status   # keyring, notifications
-ghostjail -x $P --allow wayland,audio -- firefox
-ghostjail -x $P --allow x11 -- xterm
+ghostjail -x $P --host-run -- firefox
 ghostjail -x $P --rw /run/docker.sock -- docker ps
 ```
 
-If a service is not running, `--allow` prints a warning and the session starts
-without it.
-
-Some sockets open a way around the proxy: anything on the session bus can ask
-`systemd --user` to start a process outside the jail, `docker.sock` starts
-containers with their own network, and an X11 client can type into your other
-windows. Expose those only to software you trust.
+Some sockets open a way around the proxy: anything on the session bus (which
+`--host-run` leaves reachable) can ask `systemd --user` to start a process
+outside the jail, `docker.sock` starts containers with their own network, and
+an X11 client can type into your other windows. Expose those only to software
+you trust.
 
 How it works:
 

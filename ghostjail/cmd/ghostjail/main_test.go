@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sabz/ghostjail/internal/config"
 	"github.com/sabz/ghostjail/internal/network"
 )
 
@@ -18,12 +17,17 @@ func TestNamespaceOptionsRejectEnvOnly(t *testing.T) {
 		{"--env-only", "-H", "box"}, {"--env-only", "-n", "none"},
 		{"--env-only", "--private-tmp"}, {"--env-only", "--hide-logs"},
 		{"--env-only", "--machine-id", "random"}, {"--env-only", "--analysis"},
+		{"--env-only", "--host-run"}, {"--host-run", "--private-run"}, {"--host-run", "--analysis"},
 	} {
 		if _, _, err := parseRun(args); err == nil {
 			t.Errorf("accepted conflicting options: %v", args)
 		}
 	}
-	s, _, err := parseRun([]string{"--env-only", "-t", "tokyo", "--", "date", "-u"})
+	s, _, err := parseRun([]string{"-n", "none", "--host-run", "--", "firefox"})
+	if err != nil || !s.HostRun {
+		t.Fatalf("host-run parse: %+v, %v", s, err)
+	}
+	s, _, err = parseRun([]string{"--env-only", "-t", "tokyo", "--", "date", "-u"})
 	if err != nil || !s.EnvOnly || s.TZName != "Asia/Tokyo" || len(s.Command) != 2 || s.Command[1] != "-u" {
 		t.Fatalf("env-only parse: %+v, %v", s, err)
 	}
@@ -88,32 +92,6 @@ func TestProfileOptions(t *testing.T) {
 		if _, _, err := parseRun([]string{"-p", "bad"}); err == nil || !strings.Contains(err.Error(), "bad") {
 			t.Errorf("profile %q: %v", text, err)
 		}
-	}
-}
-
-func TestAllow(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"agent", "wayland-9"} {
-		l, err := net.Listen("unix", filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer l.Close()
-	}
-	t.Setenv("XDG_RUNTIME_DIR", dir)
-	t.Setenv("SSH_AUTH_SOCK", filepath.Join(dir, "agent"))
-	t.Setenv("WAYLAND_DISPLAY", "wayland-9")
-	t.Setenv("DISPLAY", "remote:10.0")
-	s, _, err := parseRun([]string{"-q", "-n", "none", "--allow", "ssh-agent,wayland", "--allow", "x11"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []config.Bind{{Path: filepath.Join(dir, "agent"), Writable: true}, {Path: filepath.Join(dir, "wayland-9"), Writable: true}}
-	if !slices.Equal(s.Binds, want) || !slices.Contains(s.KeepEnv, "WAYLAND_DISPLAY") || slices.Contains(s.KeepEnv, "DISPLAY") {
-		t.Fatalf("binds %+v, env %v", s.Binds, s.KeepEnv)
-	}
-	if _, _, err := parseRun([]string{"--allow", "docker"}); err == nil || !strings.Contains(err.Error(), "ssh-agent") {
-		t.Fatalf("unknown name: %v", err)
 	}
 }
 

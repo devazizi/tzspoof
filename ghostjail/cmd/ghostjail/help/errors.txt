@@ -16,9 +16,6 @@ MESSAGES
       They do nothing with "-n host" and "-n none". Add "-x URL", or use a
       profile without them.
 
-  --allow NAME: not running, or: no such file or directory
-      That service does not run on the host. The session starts without it.
-
   cannot create user namespace
       The system forbids it to normal users. Check these settings:
       sysctl kernel.unprivileged_userns_clone user.max_user_namespaces
@@ -37,7 +34,8 @@ SYMPTOMS
       Put another server first: --dns https://8.8.8.8/dns-query
 
   A program cannot open a window, play sound or find your SSH keys
-      Allow the service, see "{cmd} help services".
+      Use --host-run (keeps /run/user/UID visible) or --rw PATH.
+      See "{cmd} help services".
 
   sudo: The "no new privileges" flag is set
       A session cannot get more rights. Run the sudo command outside.

@@ -93,13 +93,6 @@ func TestHelpMatchesOptions(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range hostServices {
-		for _, topic := range []string{"overview", "services"} {
-			if !strings.Contains(topicText(t, topic), s.name) {
-				t.Errorf("%s.txt does not mention --allow %s", topic, s.name)
-			}
-		}
-	}
 }
 
 // Every example has to be a valid command line.
@@ -155,7 +148,7 @@ func TestHelpExamples(t *testing.T) {
 			}
 		}
 	}
-	if count < 60 {
+	if count < 50 {
 		t.Errorf("found only %d examples", count)
 	}
 }

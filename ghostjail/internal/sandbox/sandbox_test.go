@@ -15,13 +15,20 @@ func TestHostServicePaths(t *testing.T) {
 		"DBUS_SESSION_BUS_ADDRESS": "unix:abstract=/x;unix:path=/tmp/dbus-1,guid=00",
 		"DOCKER_HOST":              "unix:///home/u/.docker/run/docker.sock",
 	}
-	got := hostServicePaths(func(k string) string { return env[k] })
+	got := hostServicePaths(func(k string) string { return env[k] }, false)
 	for _, want := range []string{"/run/systemd/resolve", "/run/docker.sock", "/tmp/dbus-1", "/home/u/.docker/run/docker.sock"} {
 		if !slices.Contains(got, want) {
 			t.Errorf("%s is not masked: %v", want, got)
 		}
 	}
-	for _, p := range hostServicePaths(func(string) string { return "tcp://127.0.0.1:2375" }) {
+	gotHostRun := hostServicePaths(func(k string) string { return env[k] }, true)
+	if slices.Contains(gotHostRun, "/tmp/dbus-1") {
+		t.Errorf("hostRun should not mask DBUS_SESSION_BUS_ADDRESS: %v", gotHostRun)
+	}
+	if !slices.Contains(gotHostRun, "/home/u/.docker/run/docker.sock") || !slices.Contains(gotHostRun, "/run/docker.sock") {
+		t.Errorf("hostRun must keep Docker sockets masked: %v", gotHostRun)
+	}
+	for _, p := range hostServicePaths(func(string) string { return "tcp://127.0.0.1:2375" }, false) {
 		if p[:5] != "/run/" {
 			t.Errorf("unexpected path %q", p)
 		}
@@ -70,6 +77,11 @@ func TestAllowedSockets(t *testing.T) {
 	}
 	if !within("/any/s", []string{"/"}) {
 		t.Error("--rw / does not cover everything")
+	}
+	rt := userRuntimeDir()
+	hostRunAllowed := allowedSockets(&config.Session{HostRun: true})
+	if !within(filepath.Join(rt, "wayland-1"), hostRunAllowed) || within("/run/docker.sock", hostRunAllowed) {
+		t.Errorf("hostRun allowedSockets unexpected: %v", hostRunAllowed)
 	}
 }
 

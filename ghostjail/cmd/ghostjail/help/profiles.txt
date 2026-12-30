@@ -12,7 +12,6 @@ CREATE ONE
     --proxy socks5://127.0.0.1:2080
     --direct private
     --dns https://8.8.8.8/dns-query
-    --allow ssh-agent,wayland
     -t london
 
 USE IT
@@ -35,7 +34,7 @@ RULES
     that contains " #" in quotes.
   - Options on the command line win: "{cmd} -p work -t tokyo" uses Tokyo.
   - Repeatable options add up, with those of the profile first: --direct, --dns,
-    --hide, --ro, --rw and --allow.
+    --hide, --ro and --rw.
   - Switch off an option without a value like this: --private-tmp=false
   - A profile cannot contain a command or another profile.
   - A profile with --proxy, --direct, --dns or --log does not work with

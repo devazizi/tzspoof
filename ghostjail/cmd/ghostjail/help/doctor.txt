@@ -21,8 +21,7 @@ LEVELS
 WHAT IT CHECKS
   network      warns if the session shares the host's network
   barrier      can it reach sockets that the host creates later?
-  allowed      host services that you allowed
-  blocked      host services that it cannot use; --allow NAME changes that
+  runtime      warns if --host-run exposes /run/user/UID
   proxy        does the proxy accept connections?
   dns          does a lookup work, and how long does it take?
   internet     does HTTPS work, and which address do websites see?

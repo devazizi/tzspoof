@@ -86,8 +86,14 @@ func findSockets(dir string) []string {
 	return paths
 }
 
+// userRuntimeDir returns the default per-user runtime directory (/run/user/UID).
+func userRuntimeDir() string {
+	return fmt.Sprintf("/run/user/%d", os.Getuid())
+}
+
 // hostServicePaths lists daemons that act from the host network or describe it.
-func hostServicePaths(getenv func(string) string) []string {
+// With hostRun, DBUS_SESSION_BUS_ADDRESS is left visible alongside /run/user/UID.
+func hostServicePaths(getenv func(string) string, hostRun bool) []string {
 	paths := []string{
 		// Resolvers: nss-resolve, nscd and mDNS clients.
 		"/run/systemd/resolve", "/run/nscd", "/run/avahi-daemon",
@@ -99,7 +105,11 @@ func hostServicePaths(getenv func(string) string) []string {
 	cards, _ := filepath.Glob("/run/udev/data/n[0-9]*")
 	paths = append(paths, cards...)
 	// Non-default locations, e.g. unix:path=/tmp/dbus-X,guid=... or unix:///path.
-	for _, key := range []string{"DBUS_SESSION_BUS_ADDRESS", "DOCKER_HOST"} {
+	keys := []string{"DOCKER_HOST"}
+	if !hostRun {
+		keys = append(keys, "DBUS_SESSION_BUS_ADDRESS")
+	}
+	for _, key := range keys {
 		for _, addr := range strings.Split(getenv(key), ";") {
 			p, ok := strings.CutPrefix(addr, "unix:")
 			if !ok {
@@ -115,9 +125,13 @@ func hostServicePaths(getenv func(string) string) []string {
 }
 
 // allowedSockets lists the sockets, and directories with sockets, that stay
-// reachable: --rw exposes everything below its path, --ro only a socket itself.
+// reachable: --host-run keeps /run/user/UID, --rw exposes everything below its
+// path, and --ro only a socket itself.
 func allowedSockets(s *config.Session) []string {
 	allowed := append([]string{systemBus}, accountSockets...)
+	if s.HostRun {
+		allowed = append(allowed, userRuntimeDir())
+	}
 	for _, b := range s.Binds {
 		if b.Writable || isSocket(b.Path) {
 			allowed = append(allowed, b.Path)
@@ -140,11 +154,11 @@ func within(path string, dirs []string) bool {
 	return false
 }
 
-// hideHostServices masks hostServicePaths and the user's runtime directory
-// (session bus, "systemd --user", Wayland, agents). It runs before --ro/--rw
-// binds are attached, so those expose single entries again.
-func hideHostServices(sc *scratch) error {
-	paths := hostServicePaths(os.Getenv)
+// hideHostServices masks hostServicePaths and, unless --host-run is set, the
+// user's runtime directory (session bus, "systemd --user", Wayland, agents).
+// It runs before --ro/--rw binds are attached, so those expose single entries again.
+func hideHostServices(sc *scratch, s *config.Session) error {
+	paths := hostServicePaths(os.Getenv, s.HostRun)
 	if dir, err := config.ProfileDir(); err == nil {
 		paths = append(paths, dir)
 	}
@@ -153,7 +167,10 @@ func hideHostServices(sc *scratch) error {
 			return err
 		}
 	}
-	err := mountTmpfs(fmt.Sprintf("/run/user/%d", os.Getuid()), "0700")
+	if s.HostRun {
+		return nil
+	}
+	err := mountTmpfs(userRuntimeDir(), "0700")
 	if err != nil && !unreachable(err) {
 		return err
 	}
@@ -222,12 +239,6 @@ func BlocksLaterSockets() bool {
 	return errno == 0 && abi >= landlockSocketABI
 }
 
-// Allows reports whether a session with these settings can use the host sockets
-// at path, a socket or a directory with sockets.
-func Allows(s *config.Session, path string) bool {
-	return within(path, allowedSockets(s))
-}
-
 // ForbiddenSockets lists the host sockets that this user may use, but that a
 // session with these settings has to block.
 func ForbiddenSockets(s *config.Session) ([]string, error) {
@@ -237,7 +248,7 @@ func ForbiddenSockets(s *config.Session) ([]string, error) {
 	}
 	allowed := allowedSockets(s)
 	var paths []string
-	for _, p := range slices.Concat(bound, findSockets("/run"), findSockets(fmt.Sprintf("/run/user/%d", os.Getuid()))) {
+	for _, p := range slices.Concat(bound, findSockets("/run"), findSockets(userRuntimeDir())) {
 		p, err := filepath.EvalSymlinks(p)
 		if err == nil && isSocket(p) && !within(p, allowed) && unix.Access(p, unix.W_OK) == nil {
 			paths = append(paths, p)

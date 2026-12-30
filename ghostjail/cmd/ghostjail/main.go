@@ -111,9 +111,9 @@ var privateNets = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 func parseRun(args []string) (*config.Session, network.Options, error) {
 	var (
 		tz, hostname, machineID, netMode, proxyURL, logFile, profile          string
-		direct, hide, roBinds, rwBinds, dns, allow                            []string
+		direct, hide, roBinds, rwBinds, dns                                   []string
 		privateTmp, privateRun, tmpHome, analysis, quiet, cleanEnv, noPreload bool
-		noBus, hideLogs, envOnly, hostPID, allowMounts                        bool
+		noBus, hideLogs, envOnly, hostPID, hostRun, allowMounts               bool
 	)
 	// Defining the flags also resets their variables.
 	define := func() *pflag.FlagSet {
@@ -135,13 +135,13 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		fs.StringArrayVar(&hide, "hide", nil, "")
 		fs.StringArrayVar(&roBinds, "ro", nil, "")
 		fs.StringArrayVar(&rwBinds, "rw", nil, "")
-		fs.StringSliceVar(&allow, "allow", nil, "")
 		fs.BoolVar(&cleanEnv, "clean-env", false, "")
 		fs.BoolVar(&noPreload, "no-preload", false, "")
 		fs.BoolVar(&noBus, "no-bus", false, "")
 		fs.BoolVar(&hideLogs, "hide-logs", false, "")
 		fs.BoolVar(&envOnly, "env-only", false, "")
 		fs.BoolVar(&hostPID, "host-pid", false, "")
+		fs.BoolVar(&hostRun, "host-run", false, "")
 		fs.BoolVar(&allowMounts, "allow-mounts", false, "")
 		fs.BoolVar(&analysis, "analysis", false, "")
 		fs.BoolVarP(&quiet, "quiet", "q", false, "")
@@ -267,13 +267,16 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 		return nil, o, fmt.Errorf("--net must be host, none or proxy")
 	}
 	s.Net = netMode
-	if envOnly && (s.Net != config.NetHost || s.Hostname != "" || s.MachineID != "" || s.PrivateTmp || s.PrivateRun || s.TmpHome || hideLogs || len(hide)+len(roBinds)+len(rwBinds) > 0) {
+	if envOnly && (s.Net != config.NetHost || s.Hostname != "" || s.MachineID != "" || s.PrivateTmp || s.PrivateRun || hostRun || s.TmpHome || hideLogs || len(hide)+len(roBinds)+len(rwBinds) > 0) {
 		return nil, o, fmt.Errorf("--env-only cannot be combined with namespace or filesystem isolation options")
+	}
+	if hostRun && s.PrivateRun {
+		return nil, o, fmt.Errorf("--host-run cannot be combined with --private-run")
 	}
 	// Sessions that share the host network keep the host's process list, so a
 	// program started there may go to the background and outlive the session.
 	s.PrivatePID = !hostPID && !envOnly && (analysis || s.Net != config.NetHost)
-	s.NoBus, s.HideLogs, s.EnvOnly, s.NoPreload, s.AllowMounts = noBus, hideLogs, envOnly, noPreload, allowMounts
+	s.NoBus, s.HideLogs, s.EnvOnly, s.NoPreload, s.HostRun, s.AllowMounts = noBus, hideLogs, envOnly, noPreload, hostRun, allowMounts
 
 	home := os.Getenv("HOME")
 	for _, h := range hide {
@@ -296,23 +299,6 @@ func parseRun(args []string) (*config.Session, network.Options, error) {
 			}
 			s.Binds = append(s.Binds, config.Bind{Path: abs, Writable: i == 1})
 		}
-	}
-
-	for _, name := range allow {
-		service, err := findHostService(name)
-		if err != nil {
-			return nil, o, err
-		}
-		binds, err := service.find()
-		if err != nil {
-			// Not fatal, so that a profile also works without a desktop session.
-			if !quiet {
-				fmt.Fprintf(os.Stderr, "ghostjail: warning: --allow %s: %v\n", name, err)
-			}
-			continue
-		}
-		s.Binds = append(s.Binds, binds...)
-		s.KeepEnv = append(s.KeepEnv, service.env...)
 	}
 
 	s.CleanEnv = cleanEnv
@@ -346,6 +332,9 @@ func banner(s *config.Session, o network.Options) string {
 	}
 	if s.PrivateRun {
 		parts = append(parts, "private-run")
+	}
+	if s.HostRun {
+		parts = append(parts, "host-run")
 	}
 	if s.TmpHome {
 		parts = append(parts, "tmp-home")

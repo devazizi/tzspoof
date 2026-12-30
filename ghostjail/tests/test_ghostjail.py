@@ -206,6 +206,7 @@ def _host_services(env: dict[str, str]) -> None:
     run("ro-socket", "-n", "none", "--ro", sockets[3], "--", *client, *sockets)
     run("rw-dir", "-n", "none", "--rw", str(other), "--", *client, *sockets)
     run("ro-dir", "-n", "none", "--ro", str(other), "--", *client, *sockets)
+    run("host-run", "-n", "none", "--host-run", "--", *client, *sockets)
     # A program that finds a socket dead may replace it, as gpg-agent does.
     run("unlink", "-n", "none", "--allow-mounts", "--", "sh", "-c", f"rm -f {other}/tmux 2>/dev/null; echo done")
     print("after-unlink", (other / "tmux").is_socket())
@@ -440,27 +441,6 @@ class CliTest(unittest.TestCase):
             with self.subTest(args=args):
                 self.assertEqual("proxy is not reachable" in sandbox(f"$G {args} -- true").stderr, warned)
 
-    def test_allow_exposes_one_service(self):
-        with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
-            for name in ("agent", "other"):
-                server = socket.create_server(f"{d}/{name}", family=socket.AF_UNIX)
-                self.addCleanup(server.close)
-            probe = ("import os,socket\n"
-                     "for p in (os.environ.get('SSH_AUTH_SOCK', 'unset'), %r):\n"
-                     "  try: socket.socket(socket.AF_UNIX).connect(p); print('open')\n"
-                     "  except OSError: print('blocked')" % f"{d}/other")
-            env = CLEAN_ENV | {"SSH_AUTH_SOCK": f"{d}/agent"}
-            for args, want in ((["-n", "none"], ["blocked", "blocked"]), (["-n", "none", "--allow", "ssh-agent"], ["open", "blocked"]),
-                               (["--analysis", "--allow", "ssh-agent"], ["open", "blocked"])):
-                with self.subTest(args=args):
-                    r = subprocess.run([str(GJ), "-q", *args, "--", "/usr/bin/python3", "-I", "-c", probe],
-                                       capture_output=True, text=True, timeout=20, env=env)
-                    self.assertEqual((lines(r), r.stderr), (want, ""))
-            r = subprocess.run([str(GJ), "-n", "none", "--allow", "ssh-agent", "--", "true"], capture_output=True,
-                               text=True, timeout=20, env=CLEAN_ENV | {"SSH_AUTH_SOCK": f"{d}/gone"})
-            self.assertEqual(r.returncode, 0)
-            self.assertIn("warning: --allow ssh-agent", r.stderr)
-
     def test_doctor(self):
         def doctor(args: str) -> tuple[int, dict[str, str]]:
             r = sandbox(f"$G doctor {args}")
@@ -471,12 +451,6 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         for topic in ("hostname", "timezone", "machine-id", "privileges", "processes", "sockets", "cards"):
             self.assertEqual(seen.get(topic), "ok", topic)
-        with tempfile.TemporaryDirectory(prefix="ghostjail-test-") as d:
-            server = socket.create_server(f"{d}/wl", family=socket.AF_UNIX)
-            self.addCleanup(server.close)
-            for args, want in (("", "info +blocked .*wayland"), (f"--rw {d}", "warn +allowed +wayland")):
-                r = sandbox(f"XDG_RUNTIME_DIR={d} WAYLAND_DISPLAY=wl $G doctor -n none {args}")
-                self.assertRegex(r.stdout, want)
         self.assertEqual(doctor("--analysis")[0], 0)  # the probe itself has to survive the masks
         rc, seen = doctor("-x socks5://127.0.0.1:1")
         self.assertEqual((rc, seen["proxy"], seen["sockets"]), (1, "FAIL", "ok"))
@@ -780,6 +754,7 @@ class FilesystemTest(unittest.TestCase):
             "ro-socket blocked blocked blocked tmux",
             "rw-dir blocked blocked blocked tmux",
             "ro-dir blocked blocked blocked blocked",
+            "host-run bus private blocked blocked",
             "unlink done", "after-unlink True",
             f"late {late}",
         ])
